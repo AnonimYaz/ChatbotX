@@ -2,6 +2,7 @@ import {
   quotaEnforcementService,
   workspaceService,
 } from "@chatbotx.io/business"
+import { buttonVariants } from "@chatbotx.io/ui/components/ui/button"
 import {
   Card,
   CardContent,
@@ -9,6 +10,7 @@ import {
   CardTitle,
 } from "@chatbotx.io/ui/components/ui/card"
 import { getIdFromParams } from "@chatbotx.io/utils"
+import Link from "next/link"
 import { notFound } from "next/navigation"
 import { getTranslations } from "next-intl/server"
 import { listWorkspaceMembers } from "@/features/workspace-members/queries"
@@ -50,6 +52,14 @@ export default async function SettingsAdminPage({
           promises={promises}
           teamMembersAtLimit={teamMembersAtLimit}
         />
+        <div className="mt-6 flex justify-center">
+          <Link
+            className={buttonVariants({ size: "sm", variant: "outline" })}
+            href={`/space/${workspaceId}/audit-logs`}
+          >
+            {t("admins.adminActivityLogs")}
+          </Link>
+        </div>
       </CardContent>
     </Card>
   )

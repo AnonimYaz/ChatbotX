@@ -13,8 +13,11 @@ import {
 } from "@chatbotx.io/ui/components/ui/tooltip"
 import type { ColumnDef } from "@tanstack/react-table"
 import { format } from "date-fns"
+import type { useTranslations } from "next-intl"
 import { useUserAvatarUrl } from "@/lib/auth/avatar"
 import type { AuditLogResource } from "./schemas"
+
+type TranslationFn = ReturnType<typeof useTranslations>
 
 function AuditUserCell({
   user,
@@ -45,12 +48,17 @@ function AuditUserCell({
   )
 }
 
-export function getAuditColumns(): ColumnDef<AuditLogResource>[] {
+export function getAuditColumns(
+  t: TranslationFn,
+): ColumnDef<AuditLogResource>[] {
   return [
     {
       accessorKey: "userId",
       header: ({ column }) => (
-        <DataTableColumnHeader column={column} title="User" />
+        <DataTableColumnHeader
+          column={column}
+          title={t("auditLogs.columns.user")}
+        />
       ),
       cell: ({ row }) => (
         <div>
@@ -66,7 +74,10 @@ export function getAuditColumns(): ColumnDef<AuditLogResource>[] {
     {
       accessorKey: "action",
       header: ({ column }) => (
-        <DataTableColumnHeader column={column} title="Action" />
+        <DataTableColumnHeader
+          column={column}
+          title={t("auditLogs.columns.action")}
+        />
       ),
       cell: ({ row }) => <div>{row.original.action}</div>,
       size: 50,
@@ -76,7 +87,10 @@ export function getAuditColumns(): ColumnDef<AuditLogResource>[] {
     {
       accessorKey: "detail",
       header: ({ column }) => (
-        <DataTableColumnHeader column={column} title="Data" />
+        <DataTableColumnHeader
+          column={column}
+          title={t("auditLogs.columns.detail")}
+        />
       ),
       cell: ({ row }) => (
         <Tooltip>
@@ -97,9 +111,25 @@ export function getAuditColumns(): ColumnDef<AuditLogResource>[] {
       enableHiding: false,
     },
     {
+      accessorKey: "ipAddress",
+      header: ({ column }) => (
+        <DataTableColumnHeader
+          column={column}
+          title={t("auditLogs.columns.ipAddress")}
+        />
+      ),
+      cell: ({ row }) => row.original.ipAddress || "-",
+      size: 140,
+      enableSorting: false,
+      enableHiding: false,
+    },
+    {
       accessorKey: "createdAt",
       header: ({ column }) => (
-        <DataTableColumnHeader column={column} title="Date" />
+        <DataTableColumnHeader
+          column={column}
+          title={t("auditLogs.columns.date")}
+        />
       ),
       cell: ({ row }) => format(row.original.createdAt, "yyyy/MM/dd HH:mm"),
       size: 100,

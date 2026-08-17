@@ -8,12 +8,16 @@ export const sendAuditLog = async (data: JobSendAuditLog["data"]) => {
   if (env.NEXT_PUBLIC_EDITION === "community") {
     return
   }
-  const { userId, workspaceId, action, detail } = data
+  const { userId, workspaceId, action, detail, ipAddress, userAgent, source } =
+    data
   await db.insert(auditLogModel).values({
     id: createId(),
     userId,
     workspaceId,
     action,
     detail,
+    ipAddress,
+    userAgent,
+    source,
   })
 }

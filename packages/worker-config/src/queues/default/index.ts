@@ -144,6 +144,9 @@ export type JobSendAuditLog = {
     workspaceId: string
     action: string
     detail: string
+    ipAddress?: string
+    userAgent?: string
+    source?: string
   }
 }
 

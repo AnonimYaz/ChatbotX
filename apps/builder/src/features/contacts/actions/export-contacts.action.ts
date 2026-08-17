@@ -78,33 +78,22 @@ export const exportContactsAction = workspaceActionClient
         status: fileStatuses.enum.pending,
       })
 
-      await Promise.all([
-        defaultQueue.add(DefaultJobAction.exportContacts, {
-          type: DefaultJobAction.exportContacts,
-          data: {
-            workspaceId,
-            requestedUserId: user.id,
-            fileId,
-            fields,
-            canExportEmailAndPhone,
-            outputPath,
-            outputFormat: "csv",
-            ...(scope.restrictToAssignedUserId
-              ? { restrictToAssignedUserId: scope.restrictToAssignedUserId }
-              : {}),
-            ...(filter ? { filter } : { contactIds: contactIds ?? [] }),
-          },
-        }),
-        defaultQueue.add(DefaultJobAction.sendAuditLog, {
-          type: DefaultJobAction.sendAuditLog,
-          data: {
-            userId: user.id,
-            workspaceId,
-            action: "export",
-            detail: "Contacts",
-          },
-        }),
-      ])
+      await defaultQueue.add(DefaultJobAction.exportContacts, {
+        type: DefaultJobAction.exportContacts,
+        data: {
+          workspaceId,
+          requestedUserId: user.id,
+          fileId,
+          fields,
+          canExportEmailAndPhone,
+          outputPath,
+          outputFormat: "csv",
+          ...(scope.restrictToAssignedUserId
+            ? { restrictToAssignedUserId: scope.restrictToAssignedUserId }
+            : {}),
+          ...(filter ? { filter } : { contactIds: contactIds ?? [] }),
+        },
+      })
 
       return { fileId }
     },
