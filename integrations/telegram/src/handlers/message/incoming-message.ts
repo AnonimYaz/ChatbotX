@@ -556,9 +556,7 @@ const downloadAndUploadFile = async (
       await response.body.cancel().catch(() => undefined)
       return {
         attachment: null,
-        aggregateLimitExceeded:
-          remainingAggregateBytes < TELEGRAM_MAX_INCOMING_FILE_BYTES &&
-          contentLength > remainingAggregateBytes,
+        aggregateLimitExceeded: false,
         consumedBytes,
       }
     }

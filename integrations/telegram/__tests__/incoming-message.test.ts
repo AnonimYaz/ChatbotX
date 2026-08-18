@@ -659,6 +659,59 @@ describe("receiveMessage", () => {
     expect(result.message?.attachments).toHaveLength(2)
   })
 
+  test("continues after a zero-byte header rejection within the remaining aggregate budget", async () => {
+    const cancel = vi.fn()
+    const putObject = vi.fn()
+    const attachmentCtx = {
+      auth: { secretText: "telegram-token" },
+      storagePrefix: "telegram/incoming",
+      uploader: { putObject },
+    } as never
+    mocks.getTelegramFileUrl.mockImplementation(
+      (_auth, fileId: string) => `https://telegram-files.example/${fileId}`,
+    )
+    const twentyMiB = new Uint8Array(20 * 1024 * 1024)
+    const oneMiB = new Uint8Array(1024 * 1024)
+    const fetchMock = vi.fn((url: string) => {
+      if (url.endsWith("header-rejected")) {
+        return new Response(
+          new ReadableStream({
+            cancel,
+          }),
+          { headers: { "Content-Length": String(15 * 1024 * 1024) } },
+        )
+      }
+      const body = url.endsWith("later-valid") ? oneMiB : twentyMiB
+      return new Response(body, {
+        headers: { "Content-Length": String(body.byteLength) },
+      })
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const fileIds = ["first", "second", "header-rejected", "later-valid"]
+    const result = await receiveAttachmentMessage(attachmentCtx, {
+      rich_message: {
+        blocks: [{ type: "divider" }],
+        media: fileIds.map((fileId) => ({
+          id: fileId,
+          media: { type: "photo", media: fileId },
+        })),
+      },
+    })
+
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(
+      mocks.getTelegramFileUrl.mock.calls.map(([, fileId]) => fileId),
+    ).toEqual(fileIds)
+    expect(fetchMock).toHaveBeenCalledTimes(4)
+    expect(putObject).toHaveBeenCalledTimes(3)
+    expect(result.message?.attachments?.map(({ size }) => size)).toEqual([
+      twentyMiB.byteLength,
+      twentyMiB.byteLength,
+      oneMiB.byteLength,
+    ])
+  })
+
   test("counts completed downloads when uploads fail and stops at the aggregate limit", async () => {
     let uploadAttempts = 0
     const putObject = () => {
