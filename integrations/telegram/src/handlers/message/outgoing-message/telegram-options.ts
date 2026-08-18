@@ -305,7 +305,7 @@ const hasValidEntityRanges = (
     )
   })
 
-export const serializeTelegramEntities = (
+const serializeTelegramEntities = (
   text: string,
   entities: readonly UnknownRecord[],
 ): UnknownRecord[] => {
@@ -483,7 +483,7 @@ const validateRichMessage = (richMessage: UnknownRecord): void => {
   }
 }
 
-export const serializeTelegramRichMessage = (
+const serializeTelegramRichMessage = (
   richMessage: UnknownRecord,
 ): UnknownRecord => {
   validateRichMessage(richMessage)

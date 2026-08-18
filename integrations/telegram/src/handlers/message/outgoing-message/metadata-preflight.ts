@@ -34,24 +34,42 @@ type CanonicalManualTelegramMetadataEnvelope = z.infer<
   [manualTelegramMetadataEnvelopeProvenance]: true
 }
 
-export type TelegramOutboundMetadataPlan = {
-  appearances: Pick<WeakMap<Carrier, TelegramButtonAppearance>, "get">
-  options: Pick<WeakMap<Carrier, TelegramOutgoingOptions>, "get">
-}
+type ReadonlyIdentityLookup<Value> = Readonly<{
+  get: (carrier: Carrier) => Value | undefined
+}>
+
+export type TelegramOutboundMetadataPlan = Readonly<{
+  appearances: ReadonlyIdentityLookup<TelegramButtonAppearance>
+  options: ReadonlyIdentityLookup<TelegramOutgoingOptions>
+}>
 
 type MutablePlan = {
-  appearances: WeakMap<Carrier, TelegramButtonAppearance>
+  appearanceValues: WeakMap<Carrier, TelegramButtonAppearance>
   carriers: number
-  options: WeakMap<Carrier, TelegramOutgoingOptions>
+  optionValues: WeakMap<Carrier, TelegramOutgoingOptions>
+  output: TelegramOutboundMetadataPlan
   valid: boolean
 }
 
-const createPlan = (): MutablePlan => ({
-  appearances: new WeakMap(),
-  carriers: 0,
-  options: new WeakMap(),
-  valid: true,
-})
+const createReadonlyIdentityLookup = <Value>(
+  values: WeakMap<Carrier, Value>,
+): ReadonlyIdentityLookup<Value> =>
+  Object.freeze({ get: (carrier: Carrier) => values.get(carrier) })
+
+const createPlan = (): MutablePlan => {
+  const appearanceValues = new WeakMap<Carrier, TelegramButtonAppearance>()
+  const optionValues = new WeakMap<Carrier, TelegramOutgoingOptions>()
+  return {
+    appearanceValues,
+    carriers: 0,
+    optionValues,
+    output: Object.freeze({
+      appearances: createReadonlyIdentityLookup(appearanceValues),
+      options: createReadonlyIdentityLookup(optionValues),
+    }),
+    valid: true,
+  }
+}
 
 const freezeCanonicalTree = <Value>(
   value: Value,
@@ -147,7 +165,7 @@ const preflightOptions = (
   if (result.state === "invalid") {
     plan.valid = false
   } else if (result.state === "valid") {
-    plan.options.set(carrier as Carrier, result.value)
+    plan.optionValues.set(carrier as Carrier, result.value)
   }
 }
 
@@ -159,7 +177,7 @@ const preflightButton = (plan: MutablePlan, button: unknown): void => {
   if (result.state === "invalid") {
     plan.valid = false
   } else if (result.state === "valid") {
-    plan.appearances.set(button as Carrier, result.value)
+    plan.appearanceValues.set(button as Carrier, result.value)
   }
 }
 
@@ -230,6 +248,12 @@ export const preflightManualTelegramMetadata = (input: {
     if (parsedEnvelope.buttons.length !== quickReplies.length) {
       return null
     }
+    if (
+      typeof input.contentAttributes !== "object" ||
+      input.contentAttributes === null
+    ) {
+      return null
+    }
 
     const optionsResult = inspectTelegramOptions(
       { telegram: parsedEnvelope.root },
@@ -240,15 +264,10 @@ export const preflightManualTelegramMetadata = (input: {
     }
 
     const plan = createPlan()
-    if (
-      typeof input.contentAttributes === "object" &&
-      input.contentAttributes !== null
-    ) {
-      plan.options.set(
-        input.contentAttributes,
-        freezeCanonicalTree(optionsResult.value),
-      )
-    }
+    plan.optionValues.set(
+      input.contentAttributes,
+      freezeCanonicalTree(optionsResult.value),
+    )
 
     for (const [index, button] of quickReplies.entries()) {
       if (typeof button !== "object" || button === null) {
@@ -260,10 +279,13 @@ export const preflightManualTelegramMetadata = (input: {
       if (appearanceResult.state !== "valid") {
         return null
       }
-      plan.appearances.set(button, freezeCanonicalTree(appearanceResult.value))
+      plan.appearanceValues.set(
+        button,
+        freezeCanonicalTree(appearanceResult.value),
+      )
     }
 
-    return Object.freeze(plan)
+    return plan.output
   } catch {
     return null
   }
@@ -312,5 +334,5 @@ export const preflightFlowTelegramMetadata = (input: {
   } catch {
     plan.valid = false
   }
-  return plan.valid ? plan : null
+  return plan.valid ? plan.output : null
 }

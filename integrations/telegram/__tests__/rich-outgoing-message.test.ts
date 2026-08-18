@@ -58,7 +58,7 @@ const canonicalButtons = [
 type ManualMessageOverrides = {
   attachments?: Record<string, unknown>[]
   contact?: Record<string, unknown>
-  contentAttributes?: Record<string, unknown>
+  contentAttributes?: unknown
   contentType?: string
   quickReplies?: readonly Record<string, unknown>[]
   sendFrom?: "inbox"
@@ -70,8 +70,8 @@ const sendManualMessage = (
   overrides: ManualMessageOverrides = {},
   canonicalBoundary = true,
 ) => {
-  const readOwnTelegram = (carrier: Record<string, unknown> | undefined) => {
-    if (!carrier) {
+  const readOwnTelegram = (carrier: unknown) => {
+    if (typeof carrier !== "object" || carrier === null) {
       return {}
     }
     try {
@@ -164,8 +164,43 @@ describe("Telegram rich outgoing manual messages", () => {
     expect(result).toEqual({ messageIds: ["101"] })
   }
 
-  test("keeps the arbitrary-object Telegram serializer module-private", () => {
-    expect(telegramOptionsModule).not.toHaveProperty("serializeTelegramObject")
+  test("keeps every arbitrary-object Telegram serializer module-private", () => {
+    let accessorCalls = 0
+    const accessor = {}
+    Object.defineProperty(accessor, "html", {
+      enumerable: true,
+      get() {
+        accessorCalls += 1
+        return "unsafe"
+      },
+    })
+    const cyclic: Record<string, unknown> = { html: "unsafe" }
+    cyclic.self = cyclic
+    const repeated = { html: "unsafe" }
+    const hostileValues = [
+      accessor,
+      new Proxy(
+        { html: "unsafe" },
+        {
+          ownKeys: () => {
+            throw new Error("must not be reached")
+          },
+        },
+      ),
+      cyclic,
+      { blocks: [repeated, repeated] },
+    ]
+
+    const serializerEntrypoints = [
+      "serializeTelegramObject",
+      "serializeTelegramEntities",
+      "serializeTelegramRichMessage",
+    ].map((name) => (telegramOptionsModule as Record<string, unknown>)[name])
+
+    expect(serializerEntrypoints).toEqual([undefined, undefined, undefined])
+    expect(serializerEntrypoints).not.toContainEqual(expect.any(Function))
+    expect(hostileValues).toHaveLength(4)
+    expect(accessorCalls).toBe(0)
   })
 
   test("deep-freezes the canonical manual metadata plan", () => {
@@ -193,6 +228,68 @@ describe("Telegram rich outgoing manual messages", () => {
     expect(Object.isFrozen(options?.caption)).toBe(true)
     expect(Object.isFrozen(options?.linkPreviewOptions)).toBe(true)
     expect(Object.isFrozen(plan?.appearances.get(quickReply))).toBe(true)
+  })
+
+  test("seals manual metadata lookup facades against casted mutation", () => {
+    const contentAttributes = {}
+    const quickReply = canonicalButtons[0]
+    const plan = preflightManualTelegramMetadata({
+      contentAttributes,
+      quickReplies: [quickReply],
+      telegramMetadataEnvelope: JSON.stringify({
+        root: { protectContent: true },
+        buttons: [{ style: "success" }],
+        cards: [],
+      }),
+      text: "Identity lookup",
+    })
+
+    expect(plan).not.toBeNull()
+    if (!plan) {
+      throw new Error("expected a manual metadata plan")
+    }
+    expect(plan.options.get(contentAttributes)).toMatchObject({
+      protectContent: true,
+    })
+    expect(plan.appearances.get(quickReply)).toEqual({ style: "success" })
+
+    for (const lookup of [plan.options, plan.appearances]) {
+      const widened = lookup as WeakMap<object, unknown>
+      expect(Object.isFrozen(lookup)).toBe(true)
+      expect(widened.set).toBeUndefined()
+      expect(widened.delete).toBeUndefined()
+      expect(() => widened.set({}, {})).toThrow(TypeError)
+      expect(() => widened.delete({})).toThrow(TypeError)
+    }
+  })
+
+  test.each([
+    null,
+    undefined,
+    false,
+    0,
+    "not-an-object",
+  ])("falls back completely when the manual root carrier is unbindable (%s)", async (contentAttributes) => {
+    await sendManualMessage({
+      text: "Unbindable root",
+      contentAttributes,
+      quickReplies: [canonicalButtons[0]],
+      telegramMetadataEnvelope: JSON.stringify({
+        root: { protectContent: true },
+        buttons: [{ style: "success" }],
+        cards: [],
+      }),
+    })
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Unbindable root",
+      reply_markup: {
+        inline_keyboard: [
+          [{ callback_data: "flow-1::continue", text: "Continue" }],
+        ],
+      },
+    })
   })
 
   test("uses only a complete bounded raw envelope for manual enrichment", async () => {
@@ -641,6 +738,7 @@ describe("Telegram rich outgoing manual messages", () => {
   test("preserves legacy text, keyboard, attachment payloads, and order when options are absent", async () => {
     const result = await sendManualMessage({
       text: "Legacy payload",
+      contentAttributes: {},
       quickReplies: canonicalButtons,
       attachments: [
         {
