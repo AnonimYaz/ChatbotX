@@ -1145,15 +1145,116 @@ export type TelegramRichDraftMessage = z.infer<
   typeof telegramRichDraftMessageSchema
 >
 
+const TELEGRAM_OPAQUE_ID_MAX_CODE_POINTS = 256
+
+const telegramOpaqueIdSchema = nonBlankStringSchema.refine(
+  (value) =>
+    addUnicodeCodePointsUpToLimit(
+      value,
+      0,
+      TELEGRAM_OPAQUE_ID_MAX_CODE_POINTS,
+    ) <= TELEGRAM_OPAQUE_ID_MAX_CODE_POINTS,
+  {
+    message: `ID must contain at most ${TELEGRAM_OPAQUE_ID_MAX_CODE_POINTS} Unicode code points`,
+  },
+)
+
+const telegramLinkPreviewUrlSchema = z.url().refine(
+  (value) => {
+    try {
+      const protocol = new URL(value).protocol
+      return protocol === "http:" || protocol === "https:"
+    } catch {
+      return false
+    }
+  },
+  { message: "Link preview URL must use the http or https protocol" },
+)
+
+export const telegramCaptionOptionsSchema = z
+  .strictObject({
+    html: nonBlankTextSchema.optional(),
+    entities: z.array(telegramMessageEntitySchema).optional(),
+    hasSpoiler: z.boolean().optional(),
+    showCaptionAboveMedia: z.boolean().optional(),
+  })
+  .refine(
+    ({ html, entities }) => html === undefined || entities === undefined,
+    { message: "Caption HTML and entities cannot be combined" },
+  )
+export type TelegramCaptionOptions = z.infer<
+  typeof telegramCaptionOptionsSchema
+>
+
+export const telegramLinkPreviewOptionsSchema = z
+  .strictObject({
+    isDisabled: z.boolean().optional(),
+    url: telegramLinkPreviewUrlSchema.optional(),
+    preferSmallMedia: z.boolean().optional(),
+    preferLargeMedia: z.boolean().optional(),
+    showAboveText: z.boolean().optional(),
+  })
+  .refine(
+    ({ preferLargeMedia, preferSmallMedia }) =>
+      !(preferLargeMedia && preferSmallMedia),
+    { message: "Small and large link-preview media cannot both be preferred" },
+  )
+export type TelegramLinkPreviewOptions = z.infer<
+  typeof telegramLinkPreviewOptionsSchema
+>
+
+export const telegramDraftSequenceSchema = z.strictObject({
+  draftId: safeIntegerSchema
+    .positive()
+    .max(2 ** 31 - 1)
+    .optional(),
+  intervalMs: safeIntegerSchema.nonnegative().max(2000).optional(),
+  updates: z.array(telegramRichDraftMessageSchema).min(1).max(10),
+})
+export type TelegramDraftSequence = z.infer<typeof telegramDraftSequenceSchema>
+
+export const telegramButtonAppearanceSchema = z.strictObject({
+  iconCustomEmojiId: telegramOpaqueIdSchema.optional(),
+  style: z.enum(["primary", "success", "danger"]).optional(),
+})
+export type TelegramButtonAppearance = z.infer<
+  typeof telegramButtonAppearanceSchema
+>
+
 export const telegramMessageOptionsSchema = z
   .strictObject({
     html: nonBlankTextSchema.optional(),
     entities: z.array(telegramMessageEntitySchema).optional(),
+    richMessage: telegramRichMessageSchema.optional(),
+    caption: telegramCaptionOptionsSchema.optional(),
+    linkPreviewOptions: telegramLinkPreviewOptionsSchema.optional(),
+    messageEffectId: telegramOpaqueIdSchema.optional(),
+    disableNotification: z.boolean().optional(),
+    protectContent: z.boolean().optional(),
+    keyboardMode: z.enum(["inline", "reply"]).optional(),
+    draftSequence: telegramDraftSequenceSchema.optional(),
   })
-  .refine(
-    ({ html, entities }) => html === undefined || entities === undefined,
-    { message: "HTML and entities cannot be combined" },
-  )
+  .superRefine(({ draftSequence, entities, html, richMessage }, ctx) => {
+    const representationCount = [html, entities, richMessage].filter(
+      (representation) => representation !== undefined,
+    ).length
+
+    if (representationCount > 1) {
+      ctx.addIssue({
+        code: "custom",
+        message:
+          "HTML, entities, and Rich Message representations cannot be combined",
+      })
+    }
+
+    if (draftSequence !== undefined && richMessage === undefined) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Draft sequences require a final Rich Message representation",
+        path: ["draftSequence"],
+      })
+    }
+  })
 export type TelegramMessageOptions = z.infer<
   typeof telegramMessageOptionsSchema
 >
