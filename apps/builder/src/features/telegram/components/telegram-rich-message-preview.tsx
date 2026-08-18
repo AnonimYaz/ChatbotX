@@ -1,5 +1,4 @@
 import type {
-  TelegramInputRichBlock,
   TelegramRichDraftMessage,
   TelegramRichMessage,
   TelegramRichText,
@@ -154,6 +153,10 @@ const flattenRichText = (value: TelegramRichText | undefined): string => {
   return output.join("").slice(0, MAX_PREVIEW_TEXT_CODE_UNITS)
 }
 
+type TelegramPreviewBlock =
+  | NonNullable<TelegramRichMessage["blocks"]>[number]
+  | NonNullable<TelegramRichDraftMessage["blocks"]>[number]
+
 type BlockPreview = Readonly<{
   depth: number
   key: string
@@ -162,9 +165,13 @@ type BlockPreview = Readonly<{
 }>
 
 const collectBlockPreviews = (
-  blocks: readonly TelegramInputRichBlock[],
+  blocks: readonly TelegramPreviewBlock[],
 ): readonly BlockPreview[] => {
-  const pending = blocks.map((block, index) => ({
+  const pending: Array<{
+    block: TelegramPreviewBlock
+    depth: number
+    key: string
+  }> = blocks.map((block, index) => ({
     block,
     depth: 0,
     key: String(index),
@@ -176,43 +183,38 @@ const collectBlockPreviews = (
     if (!entry) {
       break
     }
-    const block = entry.block as Record<string, unknown>
-    const textParts = ["text", "summary", "credit"]
-      .map((key) => flattenRichText(block[key] as TelegramRichText | undefined))
+    const { block } = entry
+    const textParts = [
+      "text" in block ? block.text : undefined,
+      "summary" in block ? block.summary : undefined,
+      "credit" in block ? block.credit : undefined,
+    ]
+      .map((value) => flattenRichText(value))
       .filter(Boolean)
-    if (typeof block.expression === "string") {
+    if ("expression" in block) {
       textParts.push(block.expression)
     }
     previews.push({
       depth: entry.depth,
       key: entry.key,
       text: textParts.join(" — ").slice(0, MAX_PREVIEW_TEXT_CODE_UNITS),
-      type: typeof block.type === "string" ? block.type : "unknown",
+      type: block.type,
     })
 
-    const nested = block.blocks
-    if (Array.isArray(nested)) {
-      nested.forEach((child, index) => {
+    if ("blocks" in block) {
+      block.blocks.forEach((child, index) => {
         pending.push({
-          block: child as TelegramInputRichBlock,
+          block: child,
           depth: entry.depth + 1,
           key: `${entry.key}.blocks.${index}`,
         })
       })
     }
-    const items = block.items
-    if (Array.isArray(items)) {
-      items.forEach((item, itemIndex) => {
-        if (!(item && typeof item === "object")) {
-          return
-        }
-        const itemBlocks = (item as Record<string, unknown>).blocks
-        if (!Array.isArray(itemBlocks)) {
-          return
-        }
-        itemBlocks.forEach((child, blockIndex) => {
+    if ("items" in block) {
+      block.items.forEach((item, itemIndex) => {
+        item.blocks.forEach((child, blockIndex) => {
           pending.push({
-            block: child as TelegramInputRichBlock,
+            block: child,
             depth: entry.depth + 1,
             key: `${entry.key}.items.${itemIndex}.${blockIndex}`,
           })

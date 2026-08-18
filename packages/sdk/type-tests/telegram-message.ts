@@ -1,8 +1,10 @@
+import { telegramRichMessageSchema } from "@chatbotx.io/flow-config"
 import type {
   IncomingMessage,
   MessageButtonTemplate,
   MessageCardTemplate,
   OutgoingMessage,
+  TelegramIncomingMessageMetadata,
   TelegramMessageContentAttributes,
 } from "../src/lib/shared/message"
 
@@ -46,6 +48,42 @@ const _incomingMessage: IncomingMessage = {
     },
     providerTraceId: "trace-1",
   },
+}
+
+const _officialNestedRichMessage = telegramRichMessageSchema.parse({
+  blocks: [
+    {
+      type: "details",
+      summary: {
+        type: "bold",
+        text: ["SDK ", { type: "code", text: "metadata" }],
+      },
+      blocks: [
+        {
+          type: "blockquote",
+          blocks: [
+            {
+              type: "paragraph",
+              text: [
+                "Nested ",
+                {
+                  type: "url",
+                  text: { type: "italic", text: "RichText" },
+                  url: "https://example.com/rich-text",
+                },
+              ],
+            },
+          ],
+          credit: { type: "italic", text: "Telegram" },
+        },
+      ],
+    },
+  ],
+})
+
+const _incomingRichMessageMetadata: TelegramIncomingMessageMetadata = {
+  chatType: "private",
+  richMessage: _officialNestedRichMessage,
 }
 
 const _outgoingRejectsIncomingTelegramMetadata: OutgoingMessage = {
