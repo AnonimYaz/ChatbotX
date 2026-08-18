@@ -53,15 +53,18 @@ const detailsBlock = (blocks: unknown[]) => ({
   blocks,
 })
 
-const nestedDetailsBlock = (depth: number): unknown => {
-  let block: unknown = paragraphBlock()
+const nestBlockInDetails = (block: unknown, depth: number): unknown => {
+  let nestedBlock = block
 
   for (let level = 1; level < depth; level += 1) {
-    block = detailsBlock([block])
+    nestedBlock = detailsBlock([nestedBlock])
   }
 
-  return block
+  return nestedBlock
 }
+
+const nestedDetailsBlock = (depth: number): unknown =>
+  nestBlockInDetails(paragraphBlock(), depth)
 
 const paragraphWithRichTextDepth = (depth: number) => {
   let text: unknown = "Hello"
@@ -761,6 +764,87 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     ).toBe(false)
   })
 
+  it("does not count an InputMedia discriminator as a block wrapper", () => {
+    const photoBlock = {
+      type: "photo",
+      photo: {
+        type: "photo",
+        media: "https://example.com/photo.jpg",
+      },
+    }
+
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [
+          nestBlockInDetails(
+            photoBlock,
+            TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH,
+          ),
+        ],
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [
+          nestBlockInDetails(
+            photoBlock,
+            TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH + 1,
+          ),
+        ],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("does not count a colliding provider type as a RichText wrapper", () => {
+    const block = {
+      ...paragraphBlock(),
+      provider: {
+        name: "example-provider",
+        type: "bold",
+      },
+    }
+
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [
+          nestBlockInDetails(block, TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH),
+        ],
+      }).success,
+    ).toBe(true)
+  })
+
+  it("combines table-cell RichText wrappers with their block depth", () => {
+    const tableBlock = (text: unknown) => ({
+      type: "table",
+      cells: [[{ text }]],
+    })
+    const blockDepth = TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH - 1
+
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [
+          nestBlockInDetails(
+            tableBlock({ type: "bold", text: "Cell" }),
+            blockDepth,
+          ),
+        ],
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [
+          nestBlockInDetails(
+            tableBlock({
+              type: "bold",
+              text: { type: "italic", text: "Cell" },
+            }),
+            blockDepth,
+          ),
+        ],
+      }).success,
+    ).toBe(false)
+  })
+
   it("combines paragraph and RichText wrapper nesting in the depth limit", () => {
     expect(
       telegramRichMessageSchema.safeParse({
@@ -842,6 +926,28 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     }
 
     expect(telegramRichMessageSchema.safeParse(value).success).toBe(true)
+  })
+
+  it("counts block credit as a textual leaf", () => {
+    const atLimitCredit = "😀".repeat(
+      TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS - 1,
+    )
+    const blockquote = (credit: string) => ({
+      type: "blockquote",
+      text: "x",
+      credit,
+    })
+
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [blockquote(atLimitCredit)],
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [blockquote(`${atLimitCredit}😀`)],
+      }).success,
+    ).toBe(false)
   })
 
   it("accepts 20 table columns and rejects 21", () => {
