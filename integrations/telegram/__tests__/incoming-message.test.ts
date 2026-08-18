@@ -25,6 +25,30 @@ const ctx = {
   },
 } as never
 
+type TestPutObject = (
+  path: string,
+  body: Buffer,
+  options: unknown,
+  signal: AbortSignal,
+) => unknown
+
+let generatedUploadId = 0
+const createDeadlineUploader = (putObject: TestPutObject) => ({
+  putObject,
+  putObjectWithDeadline: async (
+    pathPrefix: string,
+    body: Buffer,
+    options: unknown,
+    deadline: { signal: AbortSignal },
+  ) => {
+    generatedUploadId += 1
+    const path = `${pathPrefix}/generated-upload-${generatedUploadId}`
+    await putObject(path, body, options, deadline.signal)
+    return { path }
+  },
+  supportsUploadDeadline: true as const,
+})
+
 const createAttachmentPayload = (message: Record<string, unknown>) => ({
   update_id: 100,
   message: {
@@ -50,6 +74,7 @@ const receiveAttachmentMessage = (
 
 describe("receiveMessage", () => {
   beforeEach(() => {
+    generatedUploadId = 0
     mocks.getTelegramFileUrl.mockReset()
     mocks.loggerError.mockReset()
   })
@@ -224,7 +249,7 @@ describe("receiveMessage", () => {
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
     mocks.getTelegramFileUrl.mockResolvedValue(
       "https://cdn.example.com/telegram/photo.jpg",
@@ -313,12 +338,66 @@ describe("receiveMessage", () => {
     })
   })
 
+  test("uses the uploader-owned unique destination and absolute deadline", async () => {
+    const putObject = vi.fn(() => {
+      throw new Error("ordinary putObject must not be used")
+    })
+    const putObjectWithDeadline = vi.fn().mockResolvedValue({
+      path: "public/ws/workspace-1/telegram/uploader-generated-id",
+    })
+    const attachmentCtx = {
+      auth: { secretText: "telegram-token" },
+      storagePrefix: "public/ws/workspace-1/telegram",
+      uploader: {
+        putObject,
+        putObjectWithDeadline,
+        supportsUploadDeadline: true,
+      },
+    } as never
+    mocks.getTelegramFileUrl.mockResolvedValue(
+      "https://telegram-files.example/deadline-upload",
+    )
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Response(Uint8Array.of(1, 2, 3))),
+    )
+
+    const beforeUpload = Date.now()
+    const result = await receiveAttachmentMessage(attachmentCtx, {
+      document: {
+        file_id: "deadline-upload",
+        file_unique_id: "deadline-upload-unique",
+        mime_type: "application/pdf",
+      },
+    })
+
+    expect(putObject).not.toHaveBeenCalled()
+    expect(putObjectWithDeadline).toHaveBeenCalledWith(
+      "public/ws/workspace-1/telegram",
+      Buffer.from([1, 2, 3]),
+      { ACL: "public-read", ContentType: "application/pdf" },
+      {
+        deadlineAt: expect.any(Number),
+        signal: expect.any(AbortSignal),
+      },
+    )
+    const deadline = putObjectWithDeadline.mock.calls[0]?.[3].deadlineAt
+    expect(deadline).toBeGreaterThanOrEqual(
+      beforeUpload + TELEGRAM_INCOMING_FILE_DEADLINE_MS,
+    )
+    expect(result.message?.attachments).toEqual([
+      expect.objectContaining({
+        originPath: "public/ws/workspace-1/telegram/uploader-generated-id",
+      }),
+    ])
+  })
+
   test("uploads safe rich media IDs in deterministic order without duplicates or arbitrary URL fetches", async () => {
     const putObject = vi.fn().mockResolvedValue(undefined)
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
     mocks.getTelegramFileUrl.mockImplementation(
       (_auth, fileId: string) => `https://telegram-files.example/${fileId}`,
@@ -486,7 +565,7 @@ describe("receiveMessage", () => {
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
     mocks.getTelegramFileUrl.mockImplementation((_auth, fileId: string) => {
       expect(completedUploads).toHaveLength(
@@ -546,7 +625,7 @@ describe("receiveMessage", () => {
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
     mocks.getTelegramFileUrl.mockResolvedValue(
       "https://telegram-files.example/big",
@@ -586,7 +665,7 @@ describe("receiveMessage", () => {
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
     mocks.getTelegramFileUrl.mockResolvedValue(
       "https://telegram-files.example/chunked",
@@ -626,7 +705,7 @@ describe("receiveMessage", () => {
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
     mocks.getTelegramFileUrl.mockImplementation(
       (_auth, fileId: string) => `https://telegram-files.example/${fileId}`,
@@ -676,7 +755,7 @@ describe("receiveMessage", () => {
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
     mocks.getTelegramFileUrl.mockResolvedValue(
       "https://telegram-files.example/stalled-reader",
@@ -728,7 +807,7 @@ describe("receiveMessage", () => {
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
     let lookupSignal: AbortSignal | undefined
     mocks.getTelegramFileUrl.mockImplementation(
@@ -792,7 +871,7 @@ describe("receiveMessage", () => {
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
 
     const resultPromise = receiveAttachmentMessage(attachmentCtx, {
@@ -820,7 +899,7 @@ describe("receiveMessage", () => {
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
     mocks.getTelegramFileUrl.mockImplementation(
       (_auth, fileId: string) => `https://telegram-files.example/${fileId}`,
@@ -874,7 +953,7 @@ describe("receiveMessage", () => {
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
     mocks.getTelegramFileUrl.mockImplementation(
       (_auth, fileId: string) => `https://telegram-files.example/${fileId}`,
@@ -919,7 +998,7 @@ describe("receiveMessage", () => {
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
     mocks.getTelegramFileUrl.mockImplementation(
       (_auth, fileId: string) => `https://telegram-files.example/${fileId}`,
@@ -965,7 +1044,7 @@ describe("receiveMessage", () => {
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
     mocks.getTelegramFileUrl.mockImplementation(
       (_auth, fileId: string) => `https://telegram-files.example/${fileId}`,
@@ -1015,7 +1094,7 @@ describe("receiveMessage", () => {
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
       storagePrefix: "telegram/incoming",
-      uploader: { putObject, supportsAbortSignal: true },
+      uploader: createDeadlineUploader(putObject),
     } as never
     mocks.getTelegramFileUrl.mockResolvedValue(
       "https://telegram-files.example/small",
@@ -1140,7 +1219,7 @@ describe("receiveMessage", () => {
       {
         auth: { secretText: "telegram-token" },
         storagePrefix: "telegram/incoming",
-        uploader: { putObject: vi.fn(), supportsAbortSignal: true },
+        uploader: createDeadlineUploader(vi.fn()),
       } as never,
       {
         document: {

@@ -539,7 +539,10 @@ const downloadAndUploadFile = async (
   let consumedBytes = 0
   try {
     const uploader = ctx.uploader
-    if (uploader?.supportsAbortSignal !== true) {
+    if (
+      uploader?.supportsUploadDeadline !== true ||
+      !uploader.putObjectWithDeadline
+    ) {
       return {
         attachment: null,
         aggregateLimitExceeded: false,
@@ -552,6 +555,7 @@ const downloadAndUploadFile = async (
       remainingAggregateBytes,
     )
     const controller = new AbortController()
+    const deadlineAt = Date.now() + TELEGRAM_INCOMING_FILE_DEADLINE_MS
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
     let readerFinished = false
     let readerCancelled = false
@@ -646,22 +650,20 @@ const downloadAndUploadFile = async (
         consumedBytes = byteLength
       }
       bytes = Buffer.concat(chunks, byteLength)
-      const originPath = `${ctx.storagePrefix}/${createId()}`
-
-      await uploader.putObject(
-        originPath,
+      const upload = await uploader.putObjectWithDeadline(
+        ctx.storagePrefix,
         bytes,
         {
           ACL: "public-read",
           ContentType: mimeType,
         },
-        controller.signal,
+        { deadlineAt, signal: controller.signal },
       )
 
       return {
         attachment: {
           sourceId: createId(),
-          originPath,
+          originPath: upload.path,
           fileType: guessFileTypeFromMimeType(mimeType),
           mimeType,
           size: byteLength,

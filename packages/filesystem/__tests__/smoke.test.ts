@@ -9,8 +9,6 @@ vi.hoisted(() => {
   process.env.S3_REGION = "us-east-1"
 })
 
-const finalObjectPathPattern = /^workspace\/final-object$/
-
 vi.mock("@aws-sdk/client-s3", () => {
   class Command {
     readonly input: Record<string, unknown>
@@ -33,25 +31,43 @@ vi.mock("@aws-sdk/client-s3", () => {
   }
 })
 
-import { uploader } from "../src/lib/uploader"
+import {
+  RECOVERABLE_UPLOAD_CLEANUP_GRACE_MS,
+  uploader,
+} from "../src/lib/uploader"
+
+const uploadBody = Buffer.from([1, 2, 3])
+const uploadOptions = {
+  ACL: "public-read" as const,
+  ContentType: "image/jpeg",
+}
+const privateStagingPathPattern = /^_private\/upload-staging\/[\da-f-]+$/
+const privateStagingPrefixPattern = /^_private\/upload-staging\//
+const publicDestinationPathPattern =
+  /^public\/ws\/workspace-1\/telegram\/[\da-f-]+$/
+const publicPrefixPattern = /^public\//
+
+const createDeadline = (durationMs = 100) => ({
+  deadlineAt: Date.now() + durationMs,
+  signal: new AbortController().signal,
+})
 
 beforeEach(() => {
   mocks.send.mockReset()
   mocks.send.mockResolvedValue({})
+  vi.useRealTimers()
 })
 
-test("filesystem uploader advertises abort-signal support", () => {
-  expect(uploader.supportsAbortSignal).toBe(true)
+test("filesystem uploader advertises recoverable deadline support", () => {
+  expect(uploader.supportsUploadDeadline).toBe(true)
 })
 
-test("abort-capable public uploads stage privately before promotion", async () => {
-  const controller = new AbortController()
-
-  await uploader.putObject(
-    "workspace/final-object",
-    Buffer.from([1, 2, 3]),
-    { ACL: "public-read", ContentType: "image/jpeg" },
-    controller.signal,
+test("recoverable public uploads stage outside the public prefix", async () => {
+  const result = await uploader.putObjectWithDeadline(
+    "public/ws/workspace-1/telegram",
+    uploadBody,
+    uploadOptions,
+    createDeadline(10_000),
   )
 
   const [stageCall, promoteCall, cleanupCall] = mocks.send.mock.calls
@@ -60,124 +76,209 @@ test("abort-capable public uploads stage privately before promotion", async () =
     expect.objectContaining({
       Bucket: "test-bucket",
       ContentType: "image/jpeg",
-      Key: expect.not.stringMatching(finalObjectPathPattern),
+      Key: expect.stringMatching(privateStagingPathPattern),
     }),
   )
+  expect(String(stageCall?.[0].input.Key)).not.toMatch(publicPrefixPattern)
   expect(stageCall?.[0].input).not.toHaveProperty("ACL")
-  expect(stageCall?.[1]).toEqual({ abortSignal: controller.signal })
+  expect(stageCall?.[1]).toEqual({ abortSignal: expect.any(AbortSignal) })
+
   expect(promoteCall?.[0].constructor.name).toBe("CopyObjectCommand")
   expect(promoteCall?.[0].input).toEqual(
     expect.objectContaining({
       ACL: "public-read",
       Bucket: "test-bucket",
-      Key: "workspace/final-object",
+      Key: result.path,
     }),
   )
+  expect(result.path).toMatch(publicDestinationPathPattern)
+  expect(promoteCall?.[1]).toEqual({ abortSignal: expect.any(AbortSignal) })
   expect(cleanupCall?.[0].constructor.name).toBe("DeleteObjectCommand")
+  expect(cleanupCall?.[1]).toEqual({ abortSignal: expect.any(AbortSignal) })
 })
 
-test("rolls back a promoted public object when abort wins the copy race", async () => {
-  const controller = new AbortController()
+test("recoverable upload options cannot override uploader-owned staging", async () => {
+  await uploader.putObjectWithDeadline(
+    "public/ws/workspace-1/telegram",
+    uploadBody,
+    {
+      ...uploadOptions,
+      Body: Buffer.from([9, 9, 9]),
+      Bucket: "caller-bucket",
+      Key: "public/pre-existing",
+    },
+    createDeadline(10_000),
+  )
+
+  const [stageCall] = mocks.send.mock.calls
+  expect(stageCall?.[0].input).toEqual(
+    expect.objectContaining({
+      Body: uploadBody,
+      Bucket: "test-bucket",
+      Key: expect.stringMatching(privateStagingPathPattern),
+    }),
+  )
+})
+
+test("stalled promotion aborts and settles within the upload deadline", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+  mocks.send.mockImplementation((command) =>
+    command.constructor.name === "CopyObjectCommand"
+      ? new Promise(() => undefined)
+      : Promise.resolve({}),
+  )
+
+  const uploadPromise = uploader.putObjectWithDeadline(
+    "public/ws/workspace-1/telegram",
+    uploadBody,
+    uploadOptions,
+    createDeadline(),
+  )
+  let settled = false
+  const rejection = uploadPromise.catch((error: unknown) => {
+    settled = true
+    return error
+  })
+
+  await vi.advanceTimersByTimeAsync(100)
+  await vi.advanceTimersByTimeAsync(0)
+
+  expect(settled).toBe(true)
+  const error = await rejection
+  expect(error).toMatchObject({
+    reconciliation: {
+      cleanupRequired: [expect.stringMatching(publicDestinationPathPattern)],
+    },
+  })
+  const copyCall = mocks.send.mock.calls.find(
+    ([command]) => command.constructor.name === "CopyObjectCommand",
+  )
+  expect(copyCall?.[1].abortSignal.aborted).toBe(true)
+})
+
+test("stalled cleanup fails bounded with a reconciliation record", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
   mocks.send.mockImplementation((command) => {
-    if (command.constructor.name === "CopyObjectCommand") {
-      controller.abort()
+    if (command.constructor.name === "DeleteObjectCommand") {
+      return new Promise(() => undefined)
     }
     return Promise.resolve({})
   })
 
-  await expect(
-    uploader.putObject(
-      "workspace/final-object",
-      Buffer.from([1, 2, 3]),
-      { ACL: "public-read", ContentType: "image/jpeg" },
-      controller.signal,
-    ),
-  ).rejects.toThrow("aborted")
-
-  const commandNames = mocks.send.mock.calls.map(
-    ([command]) => command.constructor.name,
+  const uploadPromise = uploader.putObjectWithDeadline(
+    "public/ws/workspace-1/telegram",
+    uploadBody,
+    uploadOptions,
+    createDeadline(100),
   )
-  expect(commandNames).toEqual([
-    "PutObjectCommand",
-    "CopyObjectCommand",
-    "DeleteObjectCommand",
-    "DeleteObjectCommand",
-  ])
-  const deletedKeys = mocks.send.mock.calls
-    .filter(([command]) => command.constructor.name === "DeleteObjectCommand")
-    .map(([command]) => command.input.Key)
-  expect(deletedKeys).toEqual([
-    expect.stringContaining(".uploading-"),
-    "workspace/final-object",
-  ])
+  const rejection = uploadPromise.catch((error: unknown) => error)
+
+  await vi.advanceTimersByTimeAsync(
+    100 + 2 * RECOVERABLE_UPLOAD_CLEANUP_GRACE_MS,
+  )
+  const error = await rejection
+
+  expect(error).toMatchObject({
+    reconciliation: {
+      destinationPath: expect.stringMatching(publicDestinationPathPattern),
+      stagingPath: expect.stringMatching(privateStagingPathPattern),
+    },
+  })
 })
 
-test("rechecks abort after staging cleanup before committing promotion", async () => {
-  const controller = new AbortController()
-  let finishStagingCleanup: (() => void) | undefined
-  mocks.send.mockImplementation((command) => {
-    if (
-      command.constructor.name === "DeleteObjectCommand" &&
-      String(command.input.Key).includes(".uploading-")
-    ) {
-      return new Promise<Record<string, never>>((resolve) => {
-        finishStagingCleanup = () => resolve({})
-      })
-    }
-    return Promise.resolve({})
-  })
-
-  const uploadPromise = uploader.putObject(
-    "workspace/final-object",
-    Buffer.from([1, 2, 3]),
-    { ACL: "public-read", ContentType: "image/jpeg" },
-    controller.signal,
-  )
-  await vi.waitFor(() => {
-    expect(finishStagingCleanup).toBeTypeOf("function")
-  })
-  controller.abort()
-  finishStagingCleanup?.()
-
-  await expect(uploadPromise).rejects.toThrow("aborted")
-  const deleteCalls = mocks.send.mock.calls.filter(
-    ([command]) => command.constructor.name === "DeleteObjectCommand",
-  )
-  expect(deleteCalls.map(([command]) => command.input.Key)).toEqual([
-    expect.stringContaining(".uploading-"),
-    "workspace/final-object",
-  ])
-})
-
-test("cleans staged and possibly promoted objects when copy fails", async () => {
+test("failed promotion never compensates a pre-existing destination", async () => {
   const copyError = new Error("copy response lost")
-  mocks.send.mockImplementation((command) => {
-    if (command.constructor.name === "CopyObjectCommand") {
-      return Promise.reject(copyError)
-    }
-    return Promise.resolve({})
-  })
+  const preExistingPath = "public/ws/workspace-1/telegram/pre-existing"
+  mocks.send.mockImplementation((command) =>
+    command.constructor.name === "CopyObjectCommand"
+      ? Promise.reject(copyError)
+      : Promise.resolve({}),
+  )
 
   await expect(
-    uploader.putObject(
-      "workspace/final-object",
-      Buffer.from([1, 2, 3]),
-      { ACL: "public-read", ContentType: "image/jpeg" },
-      new AbortController().signal,
+    uploader.putObjectWithDeadline(
+      "public/ws/workspace-1/telegram",
+      uploadBody,
+      uploadOptions,
+      createDeadline(10_000),
     ),
   ).rejects.toBe(copyError)
 
+  const copyCall = mocks.send.mock.calls.find(
+    ([command]) => command.constructor.name === "CopyObjectCommand",
+  )
   const deleteCalls = mocks.send.mock.calls.filter(
     ([command]) => command.constructor.name === "DeleteObjectCommand",
   )
-  expect(deleteCalls.map(([command]) => command.input.Key)).toEqual([
-    expect.stringContaining(".uploading-"),
-    "workspace/final-object",
-  ])
+  expect(copyCall?.[0].input.Key).not.toBe(preExistingPath)
+  expect(deleteCalls.map(([command]) => command.input.Key)).not.toContain(
+    preExistingPath,
+  )
+  expect(deleteCalls.map(([command]) => command.input.Key)).toContain(
+    copyCall?.[0].input.Key,
+  )
 })
 
-test("ordinary public uploads without a signal remain one-step puts", async () => {
-  await uploader.putObject("workspace/final-object", Buffer.from([1, 2, 3]), {
+test("a storage rejection without an error value still fails safely", async () => {
+  mocks.send.mockImplementation((command) =>
+    command.constructor.name === "CopyObjectCommand"
+      ? Promise.reject(undefined)
+      : Promise.resolve({}),
+  )
+
+  const outcome = await uploader
+    .putObjectWithDeadline(
+      "public/ws/workspace-1/telegram",
+      uploadBody,
+      uploadOptions,
+      createDeadline(10_000),
+    )
+    .then(
+      () => "resolved",
+      () => "rejected",
+    )
+
+  expect(outcome).toBe("rejected")
+  const copyCall = mocks.send.mock.calls.find(
+    ([command]) => command.constructor.name === "CopyObjectCommand",
+  )
+  const deletedKeys = mocks.send.mock.calls
+    .filter(([command]) => command.constructor.name === "DeleteObjectCommand")
+    .map(([command]) => command.input.Key)
+  expect(deletedKeys).toContain(copyCall?.[0].input.Key)
+})
+
+test("successful deadline upload leaves only its unique promoted object", async () => {
+  const objects = new Set<string>()
+  mocks.send.mockImplementation((command) => {
+    const key = String(command.input.Key)
+    if (command.constructor.name === "PutObjectCommand") {
+      objects.add(key)
+    } else if (command.constructor.name === "CopyObjectCommand") {
+      objects.add(key)
+    } else if (command.constructor.name === "DeleteObjectCommand") {
+      objects.delete(key)
+    }
+    return Promise.resolve({})
+  })
+
+  const result = await uploader.putObjectWithDeadline(
+    "public/ws/workspace-1/telegram",
+    uploadBody,
+    uploadOptions,
+    createDeadline(10_000),
+  )
+
+  expect([...objects]).toEqual([result.path])
+  expect([...objects]).not.toEqual(
+    expect.arrayContaining([
+      expect.stringMatching(privateStagingPrefixPattern),
+    ]),
+  )
+})
+
+test("ordinary public uploads remain one-step puts", async () => {
+  await uploader.putObject("public/ws/workspace-1/final-object", uploadBody, {
     ACL: "public-read",
     ContentType: "image/jpeg",
   })
@@ -188,12 +289,8 @@ test("ordinary public uploads without a signal remain one-step puts", async () =
   expect(putCall?.[0].input).toEqual(
     expect.objectContaining({
       ACL: "public-read",
-      Key: "workspace/final-object",
+      Key: "public/ws/workspace-1/final-object",
     }),
   )
   expect(putCall?.[1]).toBeUndefined()
-})
-
-test("vitest smoke: runner is wired up", () => {
-  expect(true).toBe(true)
 })

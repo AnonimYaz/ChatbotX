@@ -1,16 +1,25 @@
 import type { Readable } from "node:stream"
 import type { AuthValue } from "../auth"
 
+export type UploadDeadline = {
+  /** Absolute Unix epoch millisecond deadline shared by the entire upload. */
+  readonly deadlineAt: number
+  readonly signal: AbortSignal
+}
+
 export type ContextUploader = {
   /**
-   * Guarantees that putObject honors AbortSignal during the writable phase.
-   * Public-object implementations must stage privately until that phase is
-   * complete, compensate a promotion that loses the abort race, and settle
-   * only after staging and final-object cleanup have finished. Optional so
-   * legacy uploader integrations remain source-compatible; deadline-bound
-   * attachment flows must require true.
+   * The ordinary upload API. A provided signal is passed through to the
+   * implementation, but does not imply promotion or cleanup guarantees.
    */
   readonly supportsAbortSignal?: true
+  /**
+   * Guarantees putObjectWithDeadline uses an uploader-generated immutable
+   * destination, stages public objects outside the public prefix, passes an
+   * abort signal to every storage command, and bounds cleanup. Cleanup timeout
+   * failures reject with a reconciliation record instead of hanging.
+   */
+  readonly supportsUploadDeadline?: true
   putObject(
     newPath: string,
     body: string | Readable | Buffer<ArrayBufferLike>,
@@ -18,6 +27,12 @@ export type ContextUploader = {
     signal?: AbortSignal,
     // biome-ignore lint/suspicious/noExplicitAny: wip
   ): Promise<any>
+  putObjectWithDeadline?(
+    pathPrefix: string,
+    body: string | Readable | Buffer<ArrayBufferLike>,
+    options: unknown,
+    deadline: UploadDeadline,
+  ): Promise<{ path: string }>
 }
 
 export type ContextQueue = {

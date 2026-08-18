@@ -2,7 +2,6 @@ import { randomUUID } from "node:crypto"
 import type { Readable } from "node:stream"
 import {
   CopyObjectCommand,
-  type CopyObjectCommandOutput,
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
@@ -14,11 +13,155 @@ import {
 } from "@aws-sdk/client-s3"
 import { AwsClient } from "aws4fetch"
 import { keys } from "../keys"
+import { uploaderLogger } from "./logger"
 
 const env = keys()
 
+const RECOVERABLE_UPLOAD_STAGING_PREFIX = "_private/upload-staging"
+const MAX_S3_KEY_BYTES = 1024
+export const RECOVERABLE_UPLOAD_CLEANUP_GRACE_MS = 1000
+
+const hasInvalidObjectKeyCharacter = (value: string) =>
+  Array.from(value).some((character) => {
+    const codePoint = character.codePointAt(0) ?? 0
+    return character === "\\" || codePoint <= 0x1f || codePoint === 0x7f
+  })
+
+export type UploadDeadline = {
+  readonly deadlineAt: number
+  readonly signal: AbortSignal
+}
+
+export type UploadReconciliationRecord = {
+  readonly destinationPath: string
+  readonly stagingPath: string
+  readonly cleanupRequired: string[]
+}
+
+class RecoverableUploadCleanupError extends AggregateError {
+  readonly reconciliation: UploadReconciliationRecord
+
+  constructor(errors: unknown[], reconciliation: UploadReconciliationRecord) {
+    super(errors, "Recoverable public upload cleanup requires reconciliation")
+    this.name = "RecoverableUploadCleanupError"
+    this.reconciliation = reconciliation
+  }
+}
+
+class RecoverableUploadCommandUnsettledError extends Error {
+  readonly cleanupPath: string
+
+  constructor(cleanupPath: string, cause: unknown) {
+    super("Recoverable public upload command did not settle before abort", {
+      cause,
+    })
+    this.name = "RecoverableUploadCommandUnsettledError"
+    this.cleanupPath = cleanupPath
+  }
+}
+
+const getUniqueDestinationPath = (prefix: string, operationId: string) => {
+  const normalizedPrefix = prefix.replace(/^\/+|\/+$/g, "")
+  const segments = normalizedPrefix.split("/")
+  if (
+    !normalizedPrefix.startsWith("public/") ||
+    segments.some(
+      (segment) => !segment || segment === "." || segment === "..",
+    ) ||
+    hasInvalidObjectKeyCharacter(normalizedPrefix)
+  ) {
+    throw new Error("Recoverable public upload prefix is invalid")
+  }
+
+  const destinationPath = `${normalizedPrefix}/${operationId}`
+  if (Buffer.byteLength(destinationPath) > MAX_S3_KEY_BYTES) {
+    throw new Error("Recoverable public upload prefix is too long")
+  }
+  return destinationPath
+}
+
+const createCommandDeadline = (deadline: UploadDeadline) => {
+  const controller = new AbortController()
+  const abortFromCaller = () => {
+    controller.abort(
+      deadline.signal.reason ?? new Error("Upload operation was aborted"),
+    )
+  }
+  if (deadline.signal.aborted) {
+    abortFromCaller()
+  } else {
+    deadline.signal.addEventListener("abort", abortFromCaller, { once: true })
+  }
+
+  const remainingMs = Math.max(0, deadline.deadlineAt - Date.now())
+  const timeout = setTimeout(() => {
+    controller.abort(new Error("Upload operation deadline exceeded"))
+  }, remainingMs)
+
+  return {
+    dispose: () => {
+      clearTimeout(timeout)
+      deadline.signal.removeEventListener("abort", abortFromCaller)
+    },
+    signal: controller.signal,
+  }
+}
+
+const runUntilDeadline = async <T>(
+  operation: (signal: AbortSignal) => Promise<T>,
+  deadline: UploadDeadline,
+  cleanupPath: string,
+): Promise<T> => {
+  const commandDeadline = createCommandDeadline(deadline)
+  let removeAbortListener = () => undefined
+  try {
+    commandDeadline.signal.throwIfAborted()
+    const operationPromise = operation(commandDeadline.signal)
+    let operationSettled = false
+    operationPromise.then(
+      () => {
+        operationSettled = true
+      },
+      () => {
+        operationSettled = true
+      },
+    )
+
+    const abortPromise = new Promise<never>((_resolve, reject) => {
+      const rejectIfUnsettled = () => {
+        queueMicrotask(() => {
+          if (!operationSettled) {
+            reject(
+              new RecoverableUploadCommandUnsettledError(
+                cleanupPath,
+                commandDeadline.signal.reason,
+              ),
+            )
+          }
+        })
+      }
+      if (commandDeadline.signal.aborted) {
+        rejectIfUnsettled()
+      } else {
+        commandDeadline.signal.addEventListener("abort", rejectIfUnsettled, {
+          once: true,
+        })
+        removeAbortListener = () => {
+          commandDeadline.signal.removeEventListener("abort", rejectIfUnsettled)
+        }
+      }
+    })
+
+    return await Promise.race([operationPromise, abortPromise])
+  } finally {
+    removeAbortListener()
+    commandDeadline.dispose()
+  }
+}
+
 export class Uploader {
   readonly supportsAbortSignal = true
+  readonly supportsUploadDeadline = true
   readonly #client: S3Client
   readonly #bucketName: string
 
@@ -76,35 +219,59 @@ export class Uploader {
     options?: Partial<PutObjectCommandInput>,
     signal?: AbortSignal,
   ) {
-    if (!(signal && options?.ACL === "public-read")) {
-      const command = new PutObjectCommand({
-        Bucket: this.#bucketName,
-        Key: path,
-        Body: body,
-        ...options,
-      })
-      return signal
-        ? await this.#client.send(command, { abortSignal: signal })
-        : await this.#client.send(command)
+    const command = new PutObjectCommand({
+      Bucket: this.#bucketName,
+      Key: path,
+      Body: body,
+      ...options,
+    })
+    return signal
+      ? await this.#client.send(command, { abortSignal: signal })
+      : await this.#client.send(command)
+  }
+
+  async putObjectWithDeadline(
+    pathPrefix: string,
+    body: string | Uint8Array | Buffer | Readable,
+    options: Partial<PutObjectCommandInput>,
+    deadline: UploadDeadline,
+  ): Promise<{ path: string }> {
+    if (options.ACL !== "public-read") {
+      throw new Error("Recoverable upload requires a public-read destination")
+    }
+    if (
+      !(
+        Number.isFinite(deadline.deadlineAt) && deadline.deadlineAt > Date.now()
+      )
+    ) {
+      throw new Error("Recoverable upload deadline must be in the future")
     }
 
-    const stagingPath = `${path}.uploading-${randomUUID()}`
+    const operationId = randomUUID()
+    const destinationPath = getUniqueDestinationPath(pathPrefix, operationId)
+    const stagingPath = `${RECOVERABLE_UPLOAD_STAGING_PREFIX}/${operationId}`
     const { ACL: publicAcl, ...privateOptions } = options
-    const stagingCommand = new PutObjectCommand({
-      Bucket: this.#bucketName,
-      Key: stagingPath,
-      Body: body,
-      ...privateOptions,
-    })
 
     let promotionAttempted = false
-    let promotionResult: CopyObjectCommandOutput | undefined
-    let operationError: unknown
     let operationFailed = false
+    let operationError: unknown
 
     try {
-      await this.#client.send(stagingCommand, { abortSignal: signal })
-      signal.throwIfAborted()
+      await runUntilDeadline(
+        (abortSignal) =>
+          this.#client.send(
+            new PutObjectCommand({
+              ...privateOptions,
+              Bucket: this.#bucketName,
+              Key: stagingPath,
+              Body: body,
+            }),
+            { abortSignal },
+          ),
+        deadline,
+        stagingPath,
+      )
+      deadline.signal.throwIfAborted()
 
       const encodedStagingPath = stagingPath
         .split("/")
@@ -114,58 +281,92 @@ export class Uploader {
         ACL: publicAcl,
         Bucket: this.#bucketName,
         CopySource: `${this.#bucketName}/${encodedStagingPath}`,
-        Key: path,
+        Key: destinationPath,
       })
 
       promotionAttempted = true
-      promotionResult = await this.#client.send(promoteCommand)
-      signal.throwIfAborted()
+      await runUntilDeadline(
+        (abortSignal) => this.#client.send(promoteCommand, { abortSignal }),
+        deadline,
+        destinationPath,
+      )
+      deadline.signal.throwIfAborted()
     } catch (error) {
-      operationError = error
       operationFailed = true
+      operationError = error
+    }
+
+    const cleanupObject = async (cleanupPath: string) => {
+      const cleanupController = new AbortController()
+      let rejectAtDeadline: ((error: Error) => void) | undefined
+      const cleanupDeadline = new Promise<never>((_resolve, reject) => {
+        rejectAtDeadline = reject
+      })
+      const timeout = setTimeout(() => {
+        const error = new Error("Upload cleanup deadline exceeded")
+        cleanupController.abort(error)
+        rejectAtDeadline?.(error)
+      }, RECOVERABLE_UPLOAD_CLEANUP_GRACE_MS)
+      try {
+        const cleanupOperation = this.#client.send(
+          new DeleteObjectCommand({
+            Bucket: this.#bucketName,
+            Key: cleanupPath,
+          }),
+          { abortSignal: cleanupController.signal },
+        )
+        cleanupOperation.catch(() => undefined)
+        await Promise.race([cleanupOperation, cleanupDeadline])
+      } finally {
+        clearTimeout(timeout)
+      }
     }
 
     const cleanupErrors: unknown[] = []
+    const cleanupRequired = new Set<string>()
+    if (operationError instanceof RecoverableUploadCommandUnsettledError) {
+      cleanupRequired.add(operationError.cleanupPath)
+    }
     try {
-      await this.#client.send(
-        new DeleteObjectCommand({
-          Bucket: this.#bucketName,
-          Key: stagingPath,
-        }),
-      )
+      await cleanupObject(stagingPath)
     } catch (error) {
       cleanupErrors.push(error)
-    }
-
-    if (!operationFailed && signal.aborted) {
-      operationError = signal.reason
-      operationFailed = true
+      cleanupRequired.add(stagingPath)
     }
 
     if (promotionAttempted && (operationFailed || cleanupErrors.length > 0)) {
       try {
-        await this.#client.send(
-          new DeleteObjectCommand({
-            Bucket: this.#bucketName,
-            Key: path,
-          }),
-        )
+        await cleanupObject(destinationPath)
       } catch (error) {
         cleanupErrors.push(error)
+        cleanupRequired.add(destinationPath)
       }
     }
 
-    const errors = operationFailed
-      ? [operationError, ...cleanupErrors]
-      : cleanupErrors
-    if (errors.length === 1) {
-      throw errors[0]
+    if (
+      cleanupErrors.length > 0 ||
+      operationError instanceof RecoverableUploadCommandUnsettledError
+    ) {
+      const reconciliation = {
+        cleanupRequired: [...cleanupRequired],
+        destinationPath,
+        stagingPath,
+      }
+      const error = new RecoverableUploadCleanupError(
+        operationFailed ? [operationError, ...cleanupErrors] : cleanupErrors,
+        reconciliation,
+      )
+      uploaderLogger.error(
+        { err: error, reconciliation },
+        "Recoverable public upload requires reconciliation",
+      )
+      throw error
     }
-    if (errors.length > 1) {
-      throw new AggregateError(errors, "Public upload cleanup failed")
+    if (operationFailed) {
+      throw operationError
     }
 
-    return promotionResult
+    return { path: destinationPath }
   }
 
   async getPresignedUpload(filePath: string): Promise<string> {
