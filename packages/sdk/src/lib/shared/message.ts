@@ -67,6 +67,14 @@ export type TelegramIncomingMessageContentAttributes = {
   telegram?: TelegramIncomingMessageMetadata
 }
 
+/**
+ * @deprecated Use `TelegramOutgoingMessageContentAttributes` for outbound
+ * messages or `TelegramIncomingMessageContentAttributes` for inbound messages.
+ */
+export type TelegramMessageContentAttributes = {
+  telegram?: TelegramMessageOptions | TelegramIncomingMessageMetadata
+}
+
 export type OutgoingMessage = {
   id: string
   workspaceId: string

@@ -3,7 +3,22 @@ import type {
   MessageButtonTemplate,
   MessageCardTemplate,
   OutgoingMessage,
+  TelegramMessageContentAttributes,
 } from "../src/lib/shared/message"
+
+const _legacyOutgoingAttributes: TelegramMessageContentAttributes = {
+  telegram: {
+    html: "<b>Hello</b>",
+    disableNotification: true,
+  },
+}
+
+const _legacyIncomingAttributes: TelegramMessageContentAttributes = {
+  telegram: {
+    chatType: "private",
+    hasMediaSpoiler: true,
+  },
+}
 
 const _outgoingMessage: OutgoingMessage = {
   id: "message-1",
