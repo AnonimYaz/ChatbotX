@@ -328,6 +328,28 @@ const telegramMessageOptions = {
   keyboardMode: "inline",
 } satisfies TelegramMessageOptions
 
+const fakeTelegramContactInbox = {
+  ...fakeContactInbox,
+  channel: "telegram",
+  source: "telegram",
+} as unknown as typeof fakeContactInbox
+
+const expectTelegramMetadataOmitted = (value: unknown): void => {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      expectTelegramMetadataOmitted(item)
+    }
+    return
+  }
+
+  if (value && typeof value === "object") {
+    expect(value).not.toHaveProperty("telegram")
+    for (const nestedValue of Object.values(value)) {
+      expectTelegramMetadataOmitted(nestedValue)
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
@@ -461,251 +483,419 @@ describe("sendFlowStep", () => {
     expect(mockSendFlowStepToChannel).not.toHaveBeenCalled()
   })
 
-  test("persists the exact Telegram metadata on text messages", async () => {
-    const telegramTextStep = {
-      ...sendTextStep,
-      telegram: telegramMessageOptions,
-    } as SendFlowStepData["step"]
-
-    await sendFlowStep({ ...baseParams, step: telegramTextStep })
-
-    expect(mockRepositoryCreate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        contentAttributes: expect.objectContaining({
-          telegram: telegramMessageOptions,
-        }),
-      }),
-    )
-  })
-
-  test.each([
-    ["sendImage", "https://example.com/image.jpg"],
-    ["sendVideo", "https://example.com/video.mp4"],
-    ["sendFile", "https://example.com/document.pdf"],
-    ["sendAudio", "https://example.com/audio.mp3"],
-    ["sendGif", "https://example.com/animation.gif"],
-  ])("persists the exact Telegram metadata on %s attachment messages", async (stepType, url) => {
-    const telegramMediaStep = {
-      id: `step-${stepType}`,
-      nodeId: "node-media",
-      stepType,
-      url,
-      buttons: [],
-      telegram: telegramMessageOptions,
-    } as unknown as SendFlowStepData["step"]
-
-    await sendFlowStep({ ...baseParams, step: telegramMediaStep })
-
-    expect(mockRepositoryCreateWithAttachments).toHaveBeenCalledWith(
-      expect.objectContaining({
-        contentAttributes: expect.objectContaining({
-          telegram: telegramMessageOptions,
-        }),
-      }),
-      [expect.objectContaining({ conversationId: "conv-1" })],
-    )
-    expect(mockRepositoryCreate).not.toHaveBeenCalled()
-  })
-
-  test.each([
-    [
-      "sendCard",
-      {
-        id: "step-card",
-        nodeId: "node-card",
-        stepType: "sendCard",
-        title: "Telegram card",
-        buttons: [],
-        telegram: telegramMessageOptions,
-      },
-    ],
-    [
-      "sendQuickReply",
-      {
-        id: "step-quick-reply",
-        nodeId: "node-quick-reply",
-        stepType: "sendQuickReply",
-        message: "Choose one",
-        buttons: [],
-        telegram: telegramMessageOptions,
-      },
-    ],
-  ])("persists the exact Telegram metadata on %s messages", async (_stepType, telegramStep) => {
-    await sendFlowStep({
-      ...baseParams,
-      step: telegramStep as SendFlowStepData["step"],
+  describe("Telegram metadata", () => {
+    beforeEach(() => {
+      mockFindContactInbox.mockResolvedValue(fakeTelegramContactInbox)
     })
 
-    expect(mockRepositoryCreate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        contentAttributes: expect.objectContaining({
-          telegram: telegramMessageOptions,
-        }),
-      }),
-    )
-  })
+    test("persists the exact Telegram metadata on text messages", async () => {
+      const telegramTextStep = {
+        ...sendTextStep,
+        telegram: telegramMessageOptions,
+      } as SendFlowStepData["step"]
 
-  test("preserves card Telegram metadata and nested URL and postback button appearance", async () => {
-    const urlButtonTelegram = {
-      iconCustomEmojiId: "5368324170671202286",
-      style: "primary" as const,
-    }
-    const postbackButtonTelegram = { style: "success" as const }
-    const cardTelegram = {
-      disableNotification: true,
-      protectContent: true,
-    }
-    const carouselStep = {
-      id: "carousel-telegram-step",
-      nodeId: "node-carousel",
-      stepType: "sendCarousel",
-      layout: "horizontal",
-      cards: [
-        {
-          id: "card-telegram",
-          nodeId: "node-carousel",
-          stepType: "sendCard",
-          title: "Telegram card",
-          subtitle: "Telegram subtitle",
-          image: {
-            id: "card-image",
-            nodeId: "node-carousel",
-            stepType: "sendImage",
-            mode: "file",
-            url: "https://example.com/card.jpg",
-          },
-          telegram: cardTelegram,
-          buttons: [
-            {
-              id: "button-url",
-              label: "Open",
-              buttonType: "openWebsite",
-              beforeStep: {
-                id: "before-url",
-                stepType: "openWebsite",
-                url: "https://example.com",
-                browserSize: 100,
-              },
-              steps: [],
-              telegram: urlButtonTelegram,
-            },
-            {
-              id: "button-postback",
-              label: "Continue",
-              buttonType: null,
-              beforeStep: null,
-              steps: [],
-              telegram: postbackButtonTelegram,
-            },
-          ],
-        },
-      ],
-    } as unknown as SendFlowStepData["step"]
+      await sendFlowStep({ ...baseParams, step: telegramTextStep })
 
-    await sendFlowStep({ ...baseParams, step: carouselStep })
-
-    expect(mockRepositoryCreate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        contentAttributes: expect.objectContaining({
-          payload: expect.objectContaining({
-            cards: [
-              expect.objectContaining({
-                id: "card-telegram",
-                imageUrl: "https://example.com/card.jpg",
-                telegram: cardTelegram,
-                buttons: [
-                  expect.objectContaining({
-                    id: "button-url",
-                    buttonType: "url",
-                    telegram: urlButtonTelegram,
-                  }),
-                  expect.objectContaining({
-                    id: "button-postback",
-                    buttonType: "postback",
-                    telegram: postbackButtonTelegram,
-                  }),
-                ],
-              }),
-            ],
+      expect(mockRepositoryCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contentAttributes: expect.objectContaining({
+            telegram: telegramMessageOptions,
           }),
         }),
-      }),
-    )
+      )
+    })
 
-    const [messageInput] = mockRepositoryCreate.mock.calls[0] as unknown as [
-      { contentAttributes: { payload: { cards: Record<string, unknown>[] } } },
-    ]
-    expect(messageInput.contentAttributes.payload.cards[0]).not.toHaveProperty(
-      "image.telegram",
-    )
-  })
+    test.each([
+      ["sendImage", "https://example.com/image.jpg"],
+      ["sendVideo", "https://example.com/video.mp4"],
+      ["sendFile", "https://example.com/document.pdf"],
+      ["sendAudio", "https://example.com/audio.mp3"],
+      ["sendGif", "https://example.com/animation.gif"],
+    ])("persists the exact Telegram metadata on %s attachment messages", async (stepType, url) => {
+      const telegramMediaStep = {
+        id: `step-${stepType}`,
+        nodeId: "node-media",
+        stepType,
+        url,
+        buttons: [],
+        telegram: telegramMessageOptions,
+      } as unknown as SendFlowStepData["step"]
 
-  test("preserves Telegram appearance on URL and postback quick replies", async () => {
-    const urlButtonTelegram = { style: "danger" as const }
-    const postbackButtonTelegram = {
-      iconCustomEmojiId: "5368324170671202286",
-      style: "success" as const,
-    }
-    const quickReplies = [
-      {
-        id: "quick-reply-url",
-        label: "Open",
-        buttonType: "openWebsite",
-        beforeStep: {
-          id: "quick-reply-before-url",
-          stepType: "openWebsite",
-          url: "https://example.com/quick-reply",
-          browserSize: 100,
-        },
-        steps: [],
-        telegram: urlButtonTelegram,
-      },
-      {
-        id: "quick-reply-postback",
-        label: "Continue",
-        buttonType: null,
-        beforeStep: null,
-        steps: [],
-        telegram: postbackButtonTelegram,
-      },
-    ]
+      await sendFlowStep({ ...baseParams, step: telegramMediaStep })
 
-    await sendFlowStep({
-      ...baseParams,
-      quickReplies,
-    } as SendFlowStepData & { quickReplies: typeof quickReplies })
-
-    const expectedQuickReplies = [
-      expect.objectContaining({
-        id: "quick-reply-url",
-        buttonType: "url",
-        telegram: urlButtonTelegram,
-      }),
-      expect.objectContaining({
-        id: "quick-reply-postback",
-        buttonType: "postback",
-        telegram: postbackButtonTelegram,
-      }),
-    ]
-    expect(mockRepositoryCreate).toHaveBeenCalledWith(
-      expect.objectContaining({
-        contentAttributes: expect.objectContaining({
-          payload: expect.objectContaining({ buttons: expectedQuickReplies }),
+      expect(mockRepositoryCreateWithAttachments).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contentAttributes: expect.objectContaining({
+            telegram: telegramMessageOptions,
+          }),
         }),
-      }),
-    )
-    expect(mockSendFlowStepToChannel).toHaveBeenCalledWith(
-      expect.objectContaining({ quickReplies: expectedQuickReplies }),
-    )
-  })
+        [expect.objectContaining({ conversationId: "conv-1" })],
+      )
+      expect(mockRepositoryCreate).not.toHaveBeenCalled()
+    })
 
-  test("omits Telegram metadata from plain messages", async () => {
-    await sendFlowStep({ ...baseParams, step: sendTextStep })
+    test.each([
+      [
+        "sendCard",
+        {
+          id: "step-card",
+          nodeId: "node-card",
+          stepType: "sendCard",
+          title: "Telegram card",
+          buttons: [],
+          telegram: telegramMessageOptions,
+        },
+      ],
+      [
+        "sendQuickReply",
+        {
+          id: "step-quick-reply",
+          nodeId: "node-quick-reply",
+          stepType: "sendQuickReply",
+          message: "Choose one",
+          buttons: [],
+          telegram: telegramMessageOptions,
+        },
+      ],
+    ])("persists the exact Telegram metadata on %s messages", async (_stepType, telegramStep) => {
+      await sendFlowStep({
+        ...baseParams,
+        step: telegramStep as SendFlowStepData["step"],
+      })
 
-    const [messageInput] = mockRepositoryCreate.mock.calls[0] as unknown as [
-      { contentAttributes: Record<string, unknown> },
-    ]
-    expect(messageInput.contentAttributes).not.toHaveProperty("telegram")
+      expect(mockRepositoryCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contentAttributes: expect.objectContaining({
+            telegram: telegramMessageOptions,
+          }),
+        }),
+      )
+    })
+
+    test("preserves card Telegram metadata and nested URL and postback button appearance", async () => {
+      const urlButtonTelegram = {
+        iconCustomEmojiId: "5368324170671202286",
+        style: "primary" as const,
+      }
+      const postbackButtonTelegram = { style: "success" as const }
+      const cardTelegram = {
+        disableNotification: true,
+        protectContent: true,
+      }
+      const carouselStep = {
+        id: "carousel-telegram-step",
+        nodeId: "node-carousel",
+        stepType: "sendCarousel",
+        layout: "horizontal",
+        cards: [
+          {
+            id: "card-telegram",
+            nodeId: "node-carousel",
+            stepType: "sendCard",
+            title: "Telegram card",
+            subtitle: "Telegram subtitle",
+            image: {
+              id: "card-image",
+              nodeId: "node-carousel",
+              stepType: "sendImage",
+              mode: "file",
+              url: "https://example.com/card.jpg",
+            },
+            telegram: cardTelegram,
+            buttons: [
+              {
+                id: "button-url",
+                label: "Open",
+                buttonType: "openWebsite",
+                beforeStep: {
+                  id: "before-url",
+                  stepType: "openWebsite",
+                  url: "https://example.com",
+                  browserSize: 100,
+                },
+                steps: [],
+                telegram: urlButtonTelegram,
+              },
+              {
+                id: "button-postback",
+                label: "Continue",
+                buttonType: null,
+                beforeStep: null,
+                steps: [],
+                telegram: postbackButtonTelegram,
+              },
+            ],
+          },
+        ],
+      } as unknown as SendFlowStepData["step"]
+
+      await sendFlowStep({ ...baseParams, step: carouselStep })
+
+      expect(mockRepositoryCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contentAttributes: expect.objectContaining({
+            payload: expect.objectContaining({
+              cards: [
+                expect.objectContaining({
+                  id: "card-telegram",
+                  imageUrl: "https://example.com/card.jpg",
+                  telegram: cardTelegram,
+                  buttons: [
+                    expect.objectContaining({
+                      id: "button-url",
+                      buttonType: "url",
+                      telegram: urlButtonTelegram,
+                    }),
+                    expect.objectContaining({
+                      id: "button-postback",
+                      buttonType: "postback",
+                      telegram: postbackButtonTelegram,
+                    }),
+                  ],
+                }),
+              ],
+            }),
+          }),
+        }),
+      )
+
+      const [messageInput] = mockRepositoryCreate.mock.calls[0] as unknown as [
+        {
+          contentAttributes: { payload: { cards: Record<string, unknown>[] } }
+        },
+      ]
+      expect(
+        messageInput.contentAttributes.payload.cards[0],
+      ).not.toHaveProperty("image.telegram")
+    })
+
+    test("preserves Telegram appearance on URL and postback quick replies", async () => {
+      const urlButtonTelegram = { style: "danger" as const }
+      const postbackButtonTelegram = {
+        iconCustomEmojiId: "5368324170671202286",
+        style: "success" as const,
+      }
+      const quickReplies = [
+        {
+          id: "quick-reply-url",
+          label: "Open",
+          buttonType: "openWebsite",
+          beforeStep: {
+            id: "quick-reply-before-url",
+            stepType: "openWebsite",
+            url: "https://example.com/quick-reply",
+            browserSize: 100,
+          },
+          steps: [],
+          telegram: urlButtonTelegram,
+        },
+        {
+          id: "quick-reply-postback",
+          label: "Continue",
+          buttonType: null,
+          beforeStep: null,
+          steps: [],
+          telegram: postbackButtonTelegram,
+        },
+      ]
+
+      await sendFlowStep({
+        ...baseParams,
+        quickReplies,
+      } as SendFlowStepData & { quickReplies: typeof quickReplies })
+
+      const expectedQuickReplies = [
+        expect.objectContaining({
+          id: "quick-reply-url",
+          buttonType: "url",
+          telegram: urlButtonTelegram,
+        }),
+        expect.objectContaining({
+          id: "quick-reply-postback",
+          buttonType: "postback",
+          telegram: postbackButtonTelegram,
+        }),
+      ]
+      expect(mockRepositoryCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          contentAttributes: expect.objectContaining({
+            payload: expect.objectContaining({ buttons: expectedQuickReplies }),
+          }),
+        }),
+      )
+      expect(mockSendFlowStepToChannel).toHaveBeenCalledWith(
+        expect.objectContaining({ quickReplies: expectedQuickReplies }),
+      )
+    })
+
+    test("omits Telegram metadata from plain messages", async () => {
+      await sendFlowStep({ ...baseParams, step: sendTextStep })
+
+      const [messageInput] = mockRepositoryCreate.mock.calls[0] as unknown as [
+        { contentAttributes: Record<string, unknown> },
+      ]
+      expect(messageInput.contentAttributes).not.toHaveProperty("telegram")
+    })
+
+    test("omits all Telegram metadata on Messenger while preserving canonical template data", async () => {
+      mockFindContactInbox.mockResolvedValue(fakeContactInbox)
+      const cardTelegram = {
+        disableNotification: true,
+        protectContent: true,
+      }
+      const urlButtonTelegram = {
+        iconCustomEmojiId: "5368324170671202286",
+        style: "primary" as const,
+      }
+      const postbackButtonTelegram = { style: "success" as const }
+      const carouselStep = {
+        id: "carousel-cross-channel-step",
+        nodeId: "node-carousel",
+        stepType: "sendCarousel",
+        layout: "horizontal",
+        telegram: telegramMessageOptions,
+        cards: [
+          {
+            id: "card-cross-channel",
+            nodeId: "node-carousel",
+            stepType: "sendCard",
+            title: "Channel-neutral card",
+            subtitle: "Channel-neutral subtitle",
+            image: {
+              id: "card-image",
+              nodeId: "node-carousel",
+              stepType: "sendImage",
+              mode: "file",
+              url: "https://example.com/card.jpg",
+            },
+            telegram: cardTelegram,
+            buttons: [
+              {
+                id: "button-url",
+                label: "Open",
+                buttonType: "openWebsite",
+                beforeStep: {
+                  id: "before-url",
+                  stepType: "openWebsite",
+                  url: "https://example.com/card",
+                  browserSize: 100,
+                },
+                steps: [],
+                telegram: urlButtonTelegram,
+              },
+              {
+                id: "button-postback",
+                label: "Continue",
+                buttonType: null,
+                beforeStep: null,
+                steps: [],
+                telegram: postbackButtonTelegram,
+              },
+            ],
+          },
+        ],
+      } as unknown as SendFlowStepData["step"]
+      const quickReplies = [
+        {
+          id: "quick-reply-url",
+          label: "Visit",
+          buttonType: "openWebsite",
+          beforeStep: {
+            id: "quick-reply-before-url",
+            stepType: "openWebsite",
+            url: "https://example.com/quick-reply",
+            browserSize: 100,
+          },
+          steps: [],
+          telegram: urlButtonTelegram,
+        },
+        {
+          id: "quick-reply-postback",
+          label: "Choose",
+          buttonType: null,
+          beforeStep: null,
+          steps: [],
+          telegram: postbackButtonTelegram,
+        },
+      ]
+
+      await sendFlowStep({
+        ...baseParams,
+        step: carouselStep,
+      })
+
+      const [messageInput] = mockRepositoryCreate.mock.calls[0] as unknown as [
+        {
+          contentAttributes: {
+            payload: { cards: Record<string, unknown>[] }
+          }
+        },
+      ]
+      expectTelegramMetadataOmitted(messageInput.contentAttributes)
+      expect(messageInput.contentAttributes.payload.cards).toEqual([
+        expect.objectContaining({
+          id: "card-cross-channel",
+          title: "Channel-neutral card",
+          subtitle: "Channel-neutral subtitle",
+          imageUrl: "https://example.com/card.jpg",
+          buttons: [
+            expect.objectContaining({
+              id: "button-url",
+              label: "Open",
+              buttonType: "url",
+              url: expect.stringContaining("https://example.com/card"),
+              postback: expect.stringContaining("flow-1"),
+            }),
+            expect.objectContaining({
+              id: "button-postback",
+              label: "Continue",
+              buttonType: "postback",
+              postback: expect.stringContaining("flow-1"),
+            }),
+          ],
+        }),
+      ])
+
+      mockRepositoryCreate.mockClear()
+      mockSendFlowStepToChannel.mockClear()
+      await sendFlowStep({
+        ...baseParams,
+        quickReplies,
+      } as SendFlowStepData & { quickReplies: typeof quickReplies })
+
+      const expectedQuickReplies = [
+        expect.objectContaining({
+          id: "quick-reply-url",
+          label: "Visit",
+          buttonType: "url",
+          url: expect.stringContaining("https://example.com/quick-reply"),
+          postback: expect.stringContaining("flow-1"),
+        }),
+        expect.objectContaining({
+          id: "quick-reply-postback",
+          label: "Choose",
+          buttonType: "postback",
+          postback: expect.stringContaining("flow-1"),
+        }),
+      ]
+      const [quickReplyMessageInput] = mockRepositoryCreate.mock
+        .calls[0] as unknown as [
+        {
+          contentAttributes: {
+            payload: { buttons: Record<string, unknown>[] }
+          }
+        },
+      ]
+      expectTelegramMetadataOmitted(quickReplyMessageInput.contentAttributes)
+      expect(quickReplyMessageInput.contentAttributes.payload.buttons).toEqual(
+        expectedQuickReplies,
+      )
+
+      const [channelInput] = mockSendFlowStepToChannel.mock
+        .calls[0] as unknown as [{ quickReplies: Record<string, unknown>[] }]
+      expectTelegramMetadataOmitted(channelInput.quickReplies)
+      expect(channelInput.quickReplies).toEqual(expectedQuickReplies)
+    })
   })
 
   test("calls repository.create() for step without url (sendText)", async () => {

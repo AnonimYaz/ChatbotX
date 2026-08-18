@@ -139,8 +139,16 @@ export const convertButtonsToTemplate = (props: {
   buttons: ButtonStepProps[]
   metadata?: MetadataPayload
   contactInboxId?: string
+  includeTelegramMetadata?: boolean
 }): MessageButtonTemplate[] => {
-  const { flowId, flowVersionId, buttons, metadata, contactInboxId } = props
+  const {
+    flowId,
+    flowVersionId,
+    buttons,
+    metadata,
+    contactInboxId,
+    includeTelegramMetadata = false,
+  } = props
   const broadcastId = extractMetadata("broadcastId", metadata)
   const sequenceStepId = extractMetadata("sequenceStepId", metadata)
 
@@ -161,7 +169,9 @@ export const convertButtonsToTemplate = (props: {
         buttonType: "url",
         url: appendCodeToMagicLink(button.beforeStep.url, buttonPayload),
         postback: buttonPayload,
-        ...(button.telegram === undefined ? {} : { telegram: button.telegram }),
+        ...(includeTelegramMetadata && button.telegram !== undefined
+          ? { telegram: button.telegram }
+          : {}),
       }
     }
 
@@ -170,7 +180,9 @@ export const convertButtonsToTemplate = (props: {
       buttonType: "postback",
       label: button.label,
       postback: buttonPayload,
-      ...(button.telegram === undefined ? {} : { telegram: button.telegram }),
+      ...(includeTelegramMetadata && button.telegram !== undefined
+        ? { telegram: button.telegram }
+        : {}),
     }
   })
 }
@@ -303,15 +315,25 @@ const convertCardsToTemplate = (props: {
   cards: SendCardStepSchema[]
   metadata?: MetadataPayload
   contactInboxId?: string
+  includeTelegramMetadata?: boolean
 }): MessageCardTemplate[] => {
-  const { flowId, flowVersionId, cards, metadata, contactInboxId } = props
+  const {
+    flowId,
+    flowVersionId,
+    cards,
+    metadata,
+    contactInboxId,
+    includeTelegramMetadata = false,
+  } = props
 
   return cards.map((card) => ({
     id: card.id,
     title: card.title,
     subtitle: "subtitle" in card ? card.subtitle : undefined,
     imageUrl: "image" in card ? card.image?.url : undefined,
-    ...(card.telegram === undefined ? {} : { telegram: card.telegram }),
+    ...(includeTelegramMetadata && card.telegram !== undefined
+      ? { telegram: card.telegram }
+      : {}),
     buttons:
       "buttons" in card
         ? convertButtonsToTemplate({
@@ -320,6 +342,7 @@ const convertCardsToTemplate = (props: {
             buttons: card.buttons,
             metadata,
             contactInboxId,
+            includeTelegramMetadata,
           })
         : undefined,
   }))
@@ -518,6 +541,8 @@ export async function sendFlowStep({
         buttons: quickReplies,
       },
     )
+    const includeTelegramMetadata =
+      targetContactInbox.channel === channelTypes.enum.telegram
 
     let contentAttributes: (typeof messageModel.$inferInsert)["contentAttributes"] =
       {
@@ -527,7 +552,8 @@ export async function sendFlowStep({
         nodeId: resolvedStep.nodeId,
         flowId,
         flowVersionId,
-        ...("telegram" in stepWithSignedBookingLinks &&
+        ...(includeTelegramMetadata &&
+        "telegram" in stepWithSignedBookingLinks &&
         stepWithSignedBookingLinks.telegram !== undefined
           ? { telegram: stepWithSignedBookingLinks.telegram }
           : {}),
@@ -542,6 +568,7 @@ export async function sendFlowStep({
             buttons: quickRepliesWithSignedBookingLinks,
             metadata,
             contactInboxId: targetContactInbox.id,
+            includeTelegramMetadata,
           })
         : undefined
 
@@ -554,6 +581,7 @@ export async function sendFlowStep({
             buttons: stepWithSignedBookingLinks.buttons,
             metadata,
             contactInboxId: targetContactInbox.id,
+            includeTelegramMetadata,
           })
         : []
 
@@ -586,6 +614,7 @@ export async function sendFlowStep({
             cards: stepWithSignedBookingLinks.cards,
             metadata,
             contactInboxId: targetContactInbox.id,
+            includeTelegramMetadata,
           }),
         },
         ...contentAttributes,
