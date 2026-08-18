@@ -24,13 +24,22 @@ const safeIntegerSchema = z
   .min(Number.MIN_SAFE_INTEGER)
   .max(Number.MAX_SAFE_INTEGER)
 
+const createUtf16LengthGateSchema = (maximum: number) =>
+  z.string().transform((value, ctx) => {
+    if (value.length > maximum) {
+      ctx.addIssue({
+        code: "too_big",
+        inclusive: true,
+        maximum,
+        origin: "string",
+      })
+      return z.NEVER
+    }
+    return value
+  })
+
 const createBoundedNonBlankTextSchema = (maximum: number) =>
-  z
-    .string()
-    .max(maximum)
-    .refine((value) => value.trim().length > 0, {
-      message: "Text must contain at least one non-whitespace character",
-    })
+  createUtf16LengthGateSchema(maximum).pipe(nonBlankTextSchema)
 
 const telegramMessageTextSchema = createBoundedNonBlankTextSchema(
   TELEGRAM_MESSAGE_MAX_TEXT_UTF16_CODE_UNITS,
@@ -45,29 +54,60 @@ const telegramCaptionFormattedSourceSchema = createBoundedNonBlankTextSchema(
   TELEGRAM_CAPTION_MAX_FORMATTED_SOURCE_UTF16_CODE_UNITS,
 )
 
-const isPlainDenseArrayWithinLimit = (
+const canonicalizeBoundedPlainDenseArray = (
   value: unknown,
   maximum: number,
-): value is unknown[] => {
+): unknown[] | undefined => {
   try {
     if (
       !Array.isArray(value) ||
-      Object.getPrototypeOf(value) !== Array.prototype ||
-      value.length > maximum
+      Object.getPrototypeOf(value) !== Array.prototype
     ) {
-      return false
+      return
     }
 
-    for (let index = 0; index < value.length; index += 1) {
-      const descriptor = Object.getOwnPropertyDescriptor(value, index)
-      if (!(descriptor && "value" in descriptor)) {
-        return false
+    const ownKeys = Reflect.ownKeys(value)
+    const lengthDescriptor = Object.getOwnPropertyDescriptor(value, "length")
+    if (
+      !(lengthDescriptor && "value" in lengthDescriptor) ||
+      typeof lengthDescriptor.value !== "number" ||
+      !Number.isSafeInteger(lengthDescriptor.value) ||
+      lengthDescriptor.value < 0 ||
+      lengthDescriptor.value > maximum
+    ) {
+      return
+    }
+
+    const length = lengthDescriptor.value
+    if (ownKeys.length !== length + 1) {
+      return
+    }
+
+    const expectedKeys = new Set<PropertyKey>(["length"])
+    for (let index = 0; index < length; index += 1) {
+      expectedKeys.add(String(index))
+    }
+    for (const key of ownKeys) {
+      if (!expectedKeys.delete(key)) {
+        return
       }
     }
+    if (expectedKeys.size > 0) {
+      return
+    }
 
-    return true
+    const canonical = new Array<unknown>(length)
+    for (let index = 0; index < length; index += 1) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
+      if (!(descriptor && "value" in descriptor)) {
+        return
+      }
+      canonical[index] = descriptor.value
+    }
+
+    return canonical
   } catch {
-    return false
+    return
   }
 }
 
@@ -77,8 +117,16 @@ const createBoundedPlainDenseArraySchema = <ElementSchema extends z.ZodType>(
 ) =>
   z
     .unknown()
-    .refine((value) => isPlainDenseArrayWithinLimit(value, maximum), {
-      message: `Array must be plain, dense, and contain at most ${maximum} items`,
+    .transform((value, ctx) => {
+      const canonical = canonicalizeBoundedPlainDenseArray(value, maximum)
+      if (canonical === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Array must be plain, dense, and contain at most ${maximum} items`,
+        })
+        return z.NEVER
+      }
+      return canonical
     })
     .pipe(z.array(elementSchema).max(maximum))
 
@@ -106,16 +154,21 @@ const safeTelegramUrlSchema = boundedTelegramUrlSchema.refine(
 
 const TELEGRAM_SIGNED_64_BIT_MAX_DECIMAL = "9223372036854775807"
 
-export const telegramCustomEmojiIdSchema = z
-  .string()
-  .max(TELEGRAM_SIGNED_64_BIT_MAX_DECIMAL.length)
-  .regex(/^[1-9][0-9]*$/)
-  .refine(
-    (value) =>
-      value.length < TELEGRAM_SIGNED_64_BIT_MAX_DECIMAL.length ||
-      value <= TELEGRAM_SIGNED_64_BIT_MAX_DECIMAL,
-    { message: "Custom emoji ID must fit in a positive signed 64-bit integer" },
-  )
+export const telegramCustomEmojiIdSchema = createUtf16LengthGateSchema(
+  TELEGRAM_SIGNED_64_BIT_MAX_DECIMAL.length,
+).pipe(
+  z
+    .string()
+    .regex(/^[1-9][0-9]*$/)
+    .refine(
+      (value) =>
+        value.length < TELEGRAM_SIGNED_64_BIT_MAX_DECIMAL.length ||
+        value <= TELEGRAM_SIGNED_64_BIT_MAX_DECIMAL,
+      {
+        message: "Custom emoji ID must fit in a positive signed 64-bit integer",
+      },
+    ),
+)
 
 export const telegramMessageEntityTypes = z.enum([
   "mention",
@@ -1692,17 +1745,23 @@ export type TelegramRichDraftMessage = z.infer<
 >
 
 const TELEGRAM_OPAQUE_ID_MAX_CODE_POINTS = 256
+const TELEGRAM_OPAQUE_ID_MAX_UTF16_CODE_UNITS =
+  TELEGRAM_OPAQUE_ID_MAX_CODE_POINTS * 2
 
-const telegramOpaqueIdSchema = nonBlankStringSchema.refine(
-  (value) =>
-    addUnicodeCodePointsUpToLimit(
-      value,
-      0,
-      TELEGRAM_OPAQUE_ID_MAX_CODE_POINTS,
-    ) <= TELEGRAM_OPAQUE_ID_MAX_CODE_POINTS,
-  {
-    message: `ID must contain at most ${TELEGRAM_OPAQUE_ID_MAX_CODE_POINTS} Unicode code points`,
-  },
+const telegramOpaqueIdSchema = createUtf16LengthGateSchema(
+  TELEGRAM_OPAQUE_ID_MAX_UTF16_CODE_UNITS,
+).pipe(
+  nonBlankStringSchema.refine(
+    (value) =>
+      addUnicodeCodePointsUpToLimit(
+        value,
+        0,
+        TELEGRAM_OPAQUE_ID_MAX_CODE_POINTS,
+      ) <= TELEGRAM_OPAQUE_ID_MAX_CODE_POINTS,
+    {
+      message: `ID must contain at most ${TELEGRAM_OPAQUE_ID_MAX_CODE_POINTS} Unicode code points`,
+    },
+  ),
 )
 
 const telegramLinkPreviewUrlSchema = boundedTelegramUrlSchema.refine(
@@ -1776,20 +1835,24 @@ const telegramCaptionTextOptionsSchema = z
     }
   })
 
+const telegramForbiddenCaptionEntitiesSchema = z.never({
+  error: "Caption entities require explicit text",
+})
+
 export const telegramCaptionOptionsSchema: z.ZodType<TelegramCaptionOptions> =
   z.union([
     z.strictObject({
       ...telegramCaptionMediaOptionsShape,
       html: telegramCaptionFormattedSourceSchema,
       text: z.never().optional(),
-      entities: z.never().optional(),
+      entities: telegramForbiddenCaptionEntitiesSchema.optional(),
     }),
     telegramCaptionTextOptionsSchema,
     z.strictObject({
       ...telegramCaptionMediaOptionsShape,
       html: z.never().optional(),
       text: z.never().optional(),
-      entities: z.never().optional(),
+      entities: telegramForbiddenCaptionEntitiesSchema.optional(),
     }),
   ])
 

@@ -1027,15 +1027,155 @@ describe("Telegram rich-formatting contracts", () => {
     ).toBe(false)
   })
 
-  it("rejects sparse and custom-prototype message block entity arrays", () => {
-    const sparseEntities = new Array(MESSAGE_MAX_ENTITIES)
-    const prototypeEntities = withCustomArrayPrototype(makeBlockEntities(1))
+  it("canonicalizes message block entities from one descriptor snapshot", () => {
+    const capturedEntity: {
+      length: number
+      offset: number
+      type: "bold" | "italic"
+    } = { type: "bold", offset: 0, length: 1 }
+    const target = [{ type: "italic" as const, offset: 0, length: 1 }]
+    const descriptorReads = new Map<PropertyKey, number>()
+    let ordinaryReads = 0
+    let ownKeyReads = 0
+    let prototypeReads = 0
+    const entities = new Proxy(target, {
+      get: () => {
+        ordinaryReads += 1
+        throw new Error("ordinary array reads are poisoned")
+      },
+      getOwnPropertyDescriptor: (_array, property) => {
+        const reads = (descriptorReads.get(property) ?? 0) + 1
+        descriptorReads.set(property, reads)
+        if (reads > 1) {
+          throw new Error("array descriptors may be read only once")
+        }
+        if (property === "length") {
+          return Reflect.getOwnPropertyDescriptor(target, "length")
+        }
+        if (property === "0") {
+          return {
+            configurable: true,
+            enumerable: true,
+            value: capturedEntity,
+            writable: true,
+          }
+        }
+      },
+      getPrototypeOf: () => {
+        prototypeReads += 1
+        if (prototypeReads > 1) {
+          throw new Error("array prototype may be read only once")
+        }
+        return Array.prototype
+      },
+      ownKeys: () => {
+        ownKeyReads += 1
+        if (ownKeyReads > 1) {
+          throw new Error("array keys may be read only once")
+        }
+        return ["0", "length"]
+      },
+    })
 
-    for (const entities of [sparseEntities, prototypeEntities]) {
+    const result = telegramMessageBlockSchema.safeParse({
+      text: "x",
+      entities,
+    })
+
+    expect(ordinaryReads).toBe(0)
+    expect(prototypeReads).toBe(1)
+    expect(ownKeyReads).toBe(1)
+    expect(descriptorReads).toEqual(
+      new Map<PropertyKey, number>([
+        ["length", 1],
+        ["0", 1],
+      ]),
+    )
+    expect(result.success).toBe(true)
+    if (!result.success) {
+      throw new Error("Expected descriptor-backed entities to parse")
+    }
+
+    const parsedEntities = result.data.entities
+    expect(Object.is(parsedEntities, entities)).toBe(false)
+    expect(Object.getPrototypeOf(parsedEntities)).toBe(Array.prototype)
+    expect(Reflect.ownKeys(parsedEntities)).toEqual(["0", "length"])
+
+    target[0] = { type: "italic", offset: 99, length: 99 }
+    capturedEntity.type = "italic"
+    capturedEntity.offset = 99
+    capturedEntity.length = 99
+
+    expect(parsedEntities).toEqual([{ type: "bold", offset: 0, length: 1 }])
+    expect(ordinaryReads).toBe(0)
+  })
+
+  it("fails closed for trapping and revoked message block entity arrays", () => {
+    const ownKeysTrap = new Proxy(makeBlockEntities(1), {
+      ownKeys: () => {
+        throw new Error("ownKeys trap failed")
+      },
+    })
+    const descriptorTrap = new Proxy(makeBlockEntities(1), {
+      getOwnPropertyDescriptor: () => {
+        throw new Error("descriptor trap failed")
+      },
+    })
+    const prototypeTrap = new Proxy(makeBlockEntities(1), {
+      getPrototypeOf: () => {
+        throw new Error("prototype trap failed")
+      },
+    })
+    const revoked = Proxy.revocable(makeBlockEntities(1), {})
+    revoked.revoke()
+
+    for (const entities of [
+      ownKeysTrap,
+      descriptorTrap,
+      prototypeTrap,
+      revoked.proxy,
+    ]) {
+      const result = telegramMessageBlockSchema.safeParse({
+        text: "x",
+        entities,
+      })
+
+      expect(result.success).toBe(false)
+    }
+  })
+
+  it("rejects structurally unsafe message block entity arrays", () => {
+    let accessorReads = 0
+    const accessorEntities: unknown[] = []
+    Object.defineProperty(accessorEntities, "0", {
+      configurable: true,
+      enumerable: true,
+      get: () => {
+        accessorReads += 1
+        return boldEntity
+      },
+    })
+
+    const extraKeyEntities = makeBlockEntities(1) as ReturnType<
+      typeof makeBlockEntities
+    > & { extra?: boolean }
+    extraKeyEntities.extra = true
+
+    const symbolKeyEntities = makeBlockEntities(1)
+    Object.defineProperty(symbolKeyEntities, Symbol("extra"), { value: true })
+
+    for (const entities of [
+      new Array(1),
+      accessorEntities,
+      extraKeyEntities,
+      symbolKeyEntities,
+      withCustomArrayPrototype(makeBlockEntities(1)),
+    ]) {
       expect(
         telegramMessageBlockSchema.safeParse({ text: "x", entities }).success,
       ).toBe(false)
     }
+    expect(accessorReads).toBe(0)
   })
 
   it("preserves leading and trailing spaces in entity strings", () => {

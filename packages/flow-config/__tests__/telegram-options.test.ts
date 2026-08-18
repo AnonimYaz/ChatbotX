@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
 import {
   TELEGRAM_CAPTION_MAX_ENTITIES,
   TELEGRAM_CAPTION_MAX_FORMATTED_SOURCE_UTF16_CODE_UNITS,
@@ -12,6 +12,7 @@ import {
   telegramCustomEmojiIdSchema,
   telegramDraftSequenceSchema,
   telegramLinkPreviewOptionsSchema,
+  telegramMessageBlockSchema,
   telegramMessageOptionsSchema,
 } from "../src/telegram"
 
@@ -80,6 +81,67 @@ const withCustomArrayPrototype = <Item>(items: Item[]): Item[] => {
   return items
 }
 
+const createDescriptorSnapshotEntities = () => {
+  const capturedEntity: {
+    length: number
+    offset: number
+    type: "bold" | "italic"
+  } = { type: "bold", offset: 0, length: 1 }
+  const target = [{ type: "italic" as const, offset: 0, length: 1 }]
+  const descriptorReads = new Map<PropertyKey, number>()
+  let ordinaryReads = 0
+  let ownKeyReads = 0
+  let prototypeReads = 0
+  const source = new Proxy(target, {
+    get: () => {
+      ordinaryReads += 1
+      throw new Error("ordinary array reads are poisoned")
+    },
+    getOwnPropertyDescriptor: (_array, property) => {
+      const reads = (descriptorReads.get(property) ?? 0) + 1
+      descriptorReads.set(property, reads)
+      if (reads > 1) {
+        throw new Error("array descriptors may be read only once")
+      }
+      if (property === "length") {
+        return Reflect.getOwnPropertyDescriptor(target, "length")
+      }
+      if (property === "0") {
+        return {
+          configurable: true,
+          enumerable: true,
+          value: capturedEntity,
+          writable: true,
+        }
+      }
+    },
+    getPrototypeOf: () => {
+      prototypeReads += 1
+      if (prototypeReads > 1) {
+        throw new Error("array prototype may be read only once")
+      }
+      return Array.prototype
+    },
+    ownKeys: () => {
+      ownKeyReads += 1
+      if (ownKeyReads > 1) {
+        throw new Error("array keys may be read only once")
+      }
+      return ["0", "length"]
+    },
+  })
+
+  return {
+    capturedEntity,
+    descriptorReads,
+    getOrdinaryReads: () => ordinaryReads,
+    getOwnKeyReads: () => ownKeyReads,
+    getPrototypeReads: () => prototypeReads,
+    source,
+    target,
+  }
+}
+
 const makeDraftUpdates = (count: number) =>
   Array.from({ length: count }, (_, index) => ({
     html: `<b>Draft ${index + 1}</b>`,
@@ -91,6 +153,30 @@ const makeDraftSequence = (overrides: Record<string, unknown> = {}) => ({
   updates: [validDraftUpdate],
   ...overrides,
 })
+
+const boundedTextConsumers = [
+  [
+    "message text",
+    MESSAGE_TEXT_MAX_UTF16_CODE_UNITS,
+    (value: string) =>
+      telegramMessageBlockSchema.safeParse({ text: value, entities: [] }),
+  ],
+  [
+    "caption text",
+    CAPTION_TEXT_MAX_UTF16_CODE_UNITS,
+    (value: string) => telegramCaptionOptionsSchema.safeParse({ text: value }),
+  ],
+  [
+    "message formatted source",
+    MESSAGE_FORMATTED_SOURCE_MAX_UTF16_CODE_UNITS,
+    (value: string) => telegramMessageOptionsSchema.safeParse({ html: value }),
+  ],
+  [
+    "caption formatted source",
+    CAPTION_FORMATTED_SOURCE_MAX_UTF16_CODE_UNITS,
+    (value: string) => telegramCaptionOptionsSchema.safeParse({ html: value }),
+  ],
+] as const
 
 describe("Telegram conventional option limits", () => {
   it("exports explicit finite conventional limits and the custom emoji schema", () => {
@@ -120,6 +206,247 @@ describe("Telegram conventional option limits", () => {
     expect(
       telegramConventionalExports.telegramCustomEmojiIdSchema,
     ).toBeDefined()
+  })
+})
+
+describe("bounded Telegram string prechecks", () => {
+  it.each(
+    boundedTextConsumers,
+  )("accepts the %s UTF-16 limit and rejects one more code unit", (label, maximum, parse) => {
+    expect(parse("x".repeat(maximum)).success, label).toBe(true)
+    expect(parse("x".repeat(maximum + 1)).success, label).toBe(false)
+  })
+
+  it.each(
+    boundedTextConsumers,
+  )("rejects oversized %s without invoking the non-blank trim check", (label, maximum, parse) => {
+    const oversized = "x".repeat(maximum + 1)
+    const originalTrim = String.prototype.trim
+    let oversizedTrimCalls = 0
+    const trimSpy = vi
+      .spyOn(String.prototype, "trim")
+      .mockImplementation(function (this: string) {
+        if (String(this) === oversized) {
+          oversizedTrimCalls += 1
+        }
+        return originalTrim.call(this)
+      })
+
+    try {
+      expect(parse(oversized).success, label).toBe(false)
+      expect(oversizedTrimCalls, label).toBe(0)
+    } finally {
+      trimSpy.mockRestore()
+    }
+  })
+
+  it("rejects an oversized custom emoji ID before its decimal regex", () => {
+    const oversized = "1".repeat(20)
+    const originalRegexTest = RegExp.prototype.test
+    let oversizedRegexCalls = 0
+    const regexSpy = vi
+      .spyOn(RegExp.prototype, "test")
+      .mockImplementation(function (this: RegExp, value: string) {
+        if (this.source === "^[1-9][0-9]*$" && value === oversized) {
+          oversizedRegexCalls += 1
+        }
+        return originalRegexTest.call(this, value)
+      })
+
+    try {
+      expect(
+        telegramCustomEmojiIdSchema.safeParse("1".repeat(19)).success,
+      ).toBe(true)
+      expect(telegramCustomEmojiIdSchema.safeParse(oversized).success).toBe(
+        false,
+      )
+      expect(oversizedRegexCalls).toBe(0)
+    } finally {
+      regexSpy.mockRestore()
+    }
+  })
+
+  it("bounds opaque IDs before trim and code-point scanning", () => {
+    const oversized = "x".repeat(513)
+    const originalTrim = String.prototype.trim
+    const originalCharCodeAt = String.prototype.charCodeAt
+    let oversizedTrimCalls = 0
+    let oversizedCharCodeReads = 0
+    const trimSpy = vi
+      .spyOn(String.prototype, "trim")
+      .mockImplementation(function (this: string) {
+        if (String(this) === oversized) {
+          oversizedTrimCalls += 1
+        }
+        return originalTrim.call(this)
+      })
+    const charCodeAtSpy = vi
+      .spyOn(String.prototype, "charCodeAt")
+      .mockImplementation(function (this: string, index: number) {
+        if (String(this) === oversized) {
+          oversizedCharCodeReads += 1
+        }
+        return originalCharCodeAt.call(this, index)
+      })
+
+    try {
+      expect(
+        telegramMessageOptionsSchema.safeParse({ messageEffectId: oversized })
+          .success,
+      ).toBe(false)
+      expect({ oversizedCharCodeReads, oversizedTrimCalls }).toEqual({
+        oversizedCharCodeReads: 0,
+        oversizedTrimCalls: 0,
+      })
+    } finally {
+      charCodeAtSpy.mockRestore()
+      trimSpy.mockRestore()
+    }
+  })
+
+  it("preserves opaque ID code-point limits at the UTF-16 precheck edge", () => {
+    expect(
+      telegramMessageOptionsSchema.safeParse({
+        messageEffectId: "x".repeat(256),
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramMessageOptionsSchema.safeParse({
+        messageEffectId: "x".repeat(257),
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramMessageOptionsSchema.safeParse({
+        messageEffectId: astralEmoji.repeat(256),
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramMessageOptionsSchema.safeParse({
+        messageEffectId: `${astralEmoji.repeat(256)}x`,
+      }).success,
+    ).toBe(false)
+  })
+})
+
+describe("bounded Telegram option entity arrays", () => {
+  const consumers = [
+    [
+      "message options",
+      (entities: unknown) =>
+        telegramMessageOptionsSchema.safeParse({ entities }),
+    ],
+    [
+      "caption options",
+      (entities: unknown) =>
+        telegramCaptionOptionsSchema.safeParse({ text: "x", entities }),
+    ],
+  ] as const
+
+  it("parses one descriptor snapshot without ordinary array reads", () => {
+    for (const [label, parse] of consumers) {
+      const fixture = createDescriptorSnapshotEntities()
+
+      const result = parse(fixture.source)
+
+      expect(fixture.getOrdinaryReads(), label).toBe(0)
+      expect(fixture.getPrototypeReads(), label).toBe(1)
+      expect(fixture.getOwnKeyReads(), label).toBe(1)
+      expect(fixture.descriptorReads, label).toEqual(
+        new Map<PropertyKey, number>([
+          ["length", 1],
+          ["0", 1],
+        ]),
+      )
+      expect(result.success, label).toBe(true)
+      if (!result.success) {
+        throw new Error(`Expected ${label} descriptor snapshot to parse`)
+      }
+
+      const parsedEntities = (result.data as { entities?: unknown[] }).entities
+      if (!parsedEntities) {
+        throw new Error(`Expected ${label} to contain parsed entities`)
+      }
+      expect(Object.is(parsedEntities, fixture.source), label).toBe(false)
+      expect(Object.getPrototypeOf(parsedEntities), label).toBe(Array.prototype)
+      expect(Reflect.ownKeys(parsedEntities), label).toEqual(["0", "length"])
+
+      fixture.target[0] = { type: "italic", offset: 99, length: 99 }
+      fixture.capturedEntity.type = "italic"
+      fixture.capturedEntity.offset = 99
+      fixture.capturedEntity.length = 99
+
+      expect(parsedEntities, label).toEqual([
+        { type: "bold", offset: 0, length: 1 },
+      ])
+      expect(fixture.getOrdinaryReads(), label).toBe(0)
+    }
+  })
+
+  it("fails closed when array inspection traps throw or the proxy is revoked", () => {
+    for (const [label, parse] of consumers) {
+      const ownKeysTrap = new Proxy(makeEntities(1), {
+        ownKeys: () => {
+          throw new Error("ownKeys trap failed")
+        },
+      })
+      const descriptorTrap = new Proxy(makeEntities(1), {
+        getOwnPropertyDescriptor: () => {
+          throw new Error("descriptor trap failed")
+        },
+      })
+      const prototypeTrap = new Proxy(makeEntities(1), {
+        getPrototypeOf: () => {
+          throw new Error("prototype trap failed")
+        },
+      })
+      const revoked = Proxy.revocable(makeEntities(1), {})
+      revoked.revoke()
+
+      for (const entities of [
+        ownKeysTrap,
+        descriptorTrap,
+        prototypeTrap,
+        revoked.proxy,
+      ]) {
+        const result = parse(entities)
+
+        expect(result.success, label).toBe(false)
+      }
+    }
+  })
+
+  it("rejects sparse, accessor, extra-key, symbol-keyed, and custom arrays", () => {
+    for (const [label, parse] of consumers) {
+      let accessorReads = 0
+      const accessorEntities: unknown[] = []
+      Object.defineProperty(accessorEntities, "0", {
+        configurable: true,
+        enumerable: true,
+        get: () => {
+          accessorReads += 1
+          return validEntities[0]
+        },
+      })
+
+      const extraKeyEntities = makeEntities(1) as ReturnType<
+        typeof makeEntities
+      > & { extra?: boolean }
+      extraKeyEntities.extra = true
+
+      const symbolKeyEntities = makeEntities(1)
+      Object.defineProperty(symbolKeyEntities, Symbol("extra"), { value: true })
+
+      for (const entities of [
+        new Array(1),
+        accessorEntities,
+        extraKeyEntities,
+        symbolKeyEntities,
+        withCustomArrayPrototype(makeEntities(1)),
+      ]) {
+        expect(parse(entities).success, label).toBe(false)
+      }
+      expect(accessorReads, label).toBe(0)
+    }
   })
 })
 
