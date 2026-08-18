@@ -2,6 +2,7 @@ import type {
   TelegramInputRichBlock,
   TelegramInputRichMessageMedia,
   TelegramMessageEntityType,
+  TelegramRichBlockType,
 } from "@chatbotx.io/flow-config"
 import type { BaseConfig, SecretTextAuthValue } from "@chatbotx.io/sdk"
 import { z } from "zod"
@@ -255,7 +256,11 @@ type TelegramInputRichMessageCommon = {
   media?: TelegramInputRichMessageMedia[]
 }
 
-type TelegramInputRichMessageRepresentation =
+type TelegramFinalInputRichBlock = Omit<TelegramInputRichBlock, "type"> & {
+  type: Exclude<TelegramRichBlockType, "thinking">
+}
+
+type TelegramInputRichMessageRepresentation<Block> =
   | {
       html: string
       markdown?: never
@@ -269,11 +274,14 @@ type TelegramInputRichMessageRepresentation =
   | {
       html?: never
       markdown?: never
-      blocks: TelegramInputRichBlock[]
+      blocks: Block[]
     }
 
 export type TelegramInputRichMessage = TelegramInputRichMessageCommon &
-  TelegramInputRichMessageRepresentation
+  TelegramInputRichMessageRepresentation<TelegramFinalInputRichBlock>
+
+export type TelegramInputRichMessageDraft = TelegramInputRichMessageCommon &
+  TelegramInputRichMessageRepresentation<TelegramInputRichBlock>
 
 export type TelegramSendRichMessageRequest = {
   business_connection_id?: string
@@ -292,7 +300,7 @@ export type TelegramSendRichMessageDraftRequest = {
   chat_id: number
   message_thread_id?: number
   draft_id: number
-  rich_message: TelegramInputRichMessage
+  rich_message: TelegramInputRichMessageDraft
 }
 
 export type TelegramGetCustomEmojiStickersRequest = {

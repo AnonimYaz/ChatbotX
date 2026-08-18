@@ -91,6 +91,19 @@ export const validRichMessageEffect: TelegramSendRichMessageRequest = {
   message_effect_id: "effect-1",
 }
 
+export const finalRichMessageWithThinking: TelegramSendRichMessageRequest = {
+  chat_id: 42,
+  rich_message: {
+    blocks: [
+      {
+        // @ts-expect-error thinking blocks are draft-only
+        type: "thinking",
+        text: "Working",
+      },
+    ],
+  },
+}
+
 export const documentWithUnsupportedSpoiler: TelegramSendDocumentRequest = {
   chat_id: 42,
   document: "document-file",
