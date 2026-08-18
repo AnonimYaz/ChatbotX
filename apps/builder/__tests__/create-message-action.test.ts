@@ -5,9 +5,12 @@ import { createMessageRequest } from "../src/features/messages/schema/mutation"
 
 const {
   mockChatQueueAdd,
+  mockContactInboxFindFirst,
+  mockContactInboxListByContactId,
   mockContactInboxUpdateTracking,
   mockCreateMessageRepository,
   mockDbUpdate,
+  mockFindOrFail,
   mockIntegrationQueueAdd,
   mockRepositoryCreate,
   mockRepositoryCreateWithAttachments,
@@ -26,12 +29,15 @@ const {
 
   return {
     mockChatQueueAdd: vi.fn().mockResolvedValue(undefined),
+    mockContactInboxFindFirst: vi.fn(),
+    mockContactInboxListByContactId: vi.fn(),
     mockContactInboxUpdateTracking: vi.fn().mockResolvedValue(null),
     mockCreateMessageRepository: vi.fn().mockResolvedValue({
       create: mockRepositoryCreate,
       createWithAttachments: mockRepositoryCreateWithAttachments,
     }),
     mockDbUpdate: vi.fn().mockReturnValue(updateBuilder),
+    mockFindOrFail: vi.fn(),
     mockIntegrationQueueAdd: vi.fn().mockResolvedValue(undefined),
     mockRepositoryCreate,
     mockRepositoryCreateWithAttachments,
@@ -44,14 +50,17 @@ vi.mock("@/lib/safe-action", () => ({
   workspaceActionClient: {
     bindArgsSchemas: vi.fn(() => ({
       inputSchema: vi.fn(() => ({
-        action: vi.fn(),
+        action: vi.fn((handler) => handler),
       })),
     })),
   },
 }))
 
 vi.mock("@chatbotx.io/business", () => ({
-  contactInboxService: { updateTracking: mockContactInboxUpdateTracking },
+  contactInboxService: {
+    listByContactId: mockContactInboxListByContactId,
+    updateTracking: mockContactInboxUpdateTracking,
+  },
   resolveTenantSettings: vi
     .fn()
     .mockResolvedValue({ storageUrl: "https://storage.example.com" }),
@@ -68,12 +77,12 @@ vi.mock("@chatbotx.io/business/utils", () => ({
 vi.mock("@chatbotx.io/database/client", () => ({
   db: {
     query: {
-      contactInboxModel: { findFirst: vi.fn() },
+      contactInboxModel: { findFirst: mockContactInboxFindFirst },
     },
     update: mockDbUpdate,
   },
   eq: vi.fn((col: unknown, val: unknown) => ({ __eq: [col, val] })),
-  findOrFail: vi.fn(),
+  findOrFail: mockFindOrFail,
   sql: vi.fn((strings: TemplateStringsArray, ...values: unknown[]) => ({
     strings,
     values,
@@ -110,7 +119,7 @@ vi.mock("@chatbotx.io/worker-config", () => ({
   integrationQueue: { add: mockIntegrationQueueAdd },
 }))
 
-const { createMessage } = await import(
+const { createMessage, createMessageAction } = await import(
   "../src/features/messages/actions/create-message.action"
 )
 
@@ -130,6 +139,9 @@ const contactInbox = {
 describe("createMessage", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    mockFindOrFail.mockResolvedValue(conversation)
+    mockContactInboxFindFirst.mockResolvedValue(contactInbox)
+    mockContactInboxListByContactId.mockResolvedValue([contactInbox])
     updateBuilder.set.mockReturnValue(updateBuilder)
     updateBuilder.where.mockResolvedValue(undefined)
     mockDbUpdate.mockReturnValue(updateBuilder)
@@ -162,6 +174,111 @@ describe("createMessage", () => {
     )
     mockUploadMultipleFiles.mockResolvedValue([])
     mockChatQueueAdd.mockResolvedValue(undefined)
+  })
+
+  test("resolves the same newest authoritative inbox used for canonical metadata", async () => {
+    const olderInbox = {
+      ...contactInbox,
+      id: "ci-whatsapp",
+      inboxId: "inbox-whatsapp",
+      channel: "whatsapp",
+      lastMessageAt: new Date("2026-08-18T09:00:00.000Z"),
+    }
+    const newestInbox = {
+      ...contactInbox,
+      id: "ci-telegram",
+      inboxId: "inbox-telegram",
+      channel: "telegram",
+      lastMessageAt: new Date("2026-08-18T10:00:00.000Z"),
+    }
+    const parsedInput = createMessageRequest.parse({
+      text: "Canonical fallback",
+      clientId: "303",
+      telegram: { html: "<b>Canonical fallback</b>" },
+    })
+    mockContactInboxFindFirst.mockResolvedValue(olderInbox)
+    mockContactInboxListByContactId.mockResolvedValue([olderInbox, newestInbox])
+
+    await (
+      createMessageAction as unknown as (props: unknown) => Promise<unknown>
+    )({
+      bindArgsParsedInputs: ["ws-1", "conv-1"],
+      parsedInput,
+      ctx: { user: { id: "user-1" } },
+    })
+
+    expect(mockContactInboxListByContactId).toHaveBeenCalledWith({
+      contactId: "contact-1",
+    })
+    expect(mockRepositoryCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contactInboxId: "ci-telegram",
+        contentAttributes: { telegram: parsedInput.telegram },
+      }),
+    )
+    const sendChannelCall = mockChatQueueAdd.mock.calls.find(
+      ([action]) => action === "sendChannelMessage",
+    )
+    expect(sendChannelCall?.[1]).toEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          contactInbox: expect.objectContaining({ id: "ci-telegram" }),
+          message: expect.objectContaining({
+            contentAttributes: { telegram: parsedInput.telegram },
+          }),
+        }),
+      }),
+    )
+  })
+
+  test("honors an explicit inboxId instead of the newest contact inbox", async () => {
+    const olderInbox = {
+      ...contactInbox,
+      id: "ci-whatsapp",
+      inboxId: "101",
+      channel: "whatsapp",
+      lastMessageAt: new Date("2026-08-18T09:00:00.000Z"),
+    }
+    const newestInbox = {
+      ...contactInbox,
+      id: "ci-telegram",
+      inboxId: "202",
+      channel: "telegram",
+      lastMessageAt: new Date("2026-08-18T10:00:00.000Z"),
+    }
+    const parsedInput = createMessageRequest.parse({
+      text: "Explicit plain fallback",
+      clientId: "304",
+      inboxId: "101",
+      telegram: { html: "<b>Must be discarded</b>" },
+    })
+    mockContactInboxListByContactId.mockResolvedValue([newestInbox, olderInbox])
+
+    await (
+      createMessageAction as unknown as (props: unknown) => Promise<unknown>
+    )({
+      bindArgsParsedInputs: ["ws-1", "conv-1"],
+      parsedInput,
+      ctx: { user: { id: "user-1" } },
+    })
+
+    expect(mockRepositoryCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        contactInboxId: "ci-whatsapp",
+        contentAttributes: null,
+      }),
+    )
+    const sendChannelCall = mockChatQueueAdd.mock.calls.find(
+      ([action]) => action === "sendChannelMessage",
+    )
+    expect(sendChannelCall?.[1]).toEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          contactInbox: expect.objectContaining({ id: "ci-whatsapp" }),
+          message: expect.objectContaining({ contentAttributes: null }),
+        }),
+      }),
+    )
   })
 
   test("uses one shared timestamp for the message and conversation read/activity fields", async () => {
@@ -229,6 +346,11 @@ describe("createMessage", () => {
         },
       },
     })
+    const trustedContentAttributes = {
+      audit: { source: "server" },
+      providerMessageId: "provider-42",
+      telegram: { html: "<i>stale</i>" },
+    }
     mockUploadMultipleFiles.mockResolvedValue([
       {
         name: "photo.png",
@@ -242,10 +364,13 @@ describe("createMessage", () => {
       conversation: conversation as never,
       contactInbox: contactInbox as never,
       parsedInput,
+      trustedContentAttributes,
       user: { id: "user-1" } as never,
     })
 
     const canonicalAttributes = {
+      audit: { source: "server" },
+      providerMessageId: "provider-42",
       telegram: parsedInput.telegram,
     }
     expect(mockRepositoryCreateWithAttachments).toHaveBeenCalledWith(
@@ -295,6 +420,100 @@ describe("createMessage", () => {
     )
   })
 
+  test("preserves the exact legacy attachment-only result without Telegram options", async () => {
+    vi.useFakeTimers()
+    const createdAt = new Date("2026-08-18T12:00:00.000Z")
+    vi.setSystemTime(createdAt)
+
+    try {
+      const file = new File(["legacy-image"], "legacy.png", {
+        type: "image/png",
+      })
+      const parsedInput = createMessageRequest.parse({
+        files: [file],
+        clientId: "2002",
+      })
+      const whatsappContactInbox = {
+        ...contactInbox,
+        channel: "whatsapp",
+      }
+      const attachmentInput = {
+        conversationId: "conv-1",
+        mimeType: "image/png",
+        name: "legacy.png",
+        originPath: "uploads/legacy.png",
+        size: file.size,
+        workspaceId: "ws-1",
+      }
+      mockUploadMultipleFiles.mockResolvedValue([
+        {
+          mimeType: "image/png",
+          name: "legacy.png",
+          originPath: "uploads/legacy.png",
+          size: file.size,
+        },
+      ])
+
+      const result = await createMessage({
+        conversation: conversation as never,
+        contactInbox: whatsappContactInbox as never,
+        parsedInput,
+      })
+
+      const expectedMessageInput = {
+        contactInboxId: "ci-1",
+        contentAttributes: null,
+        contentType: "text",
+        conversationId: "conv-1",
+        createdAt,
+        messageType: "outgoing",
+        parentId: null,
+        senderId: null,
+        senderType: "api",
+        text: null,
+        type: "message",
+        workspaceId: "ws-1",
+      }
+      expect(mockRepositoryCreate).not.toHaveBeenCalled()
+      expect(mockRepositoryCreateWithAttachments).toHaveBeenCalledWith(
+        expectedMessageInput,
+        [attachmentInput],
+      )
+      expect(result).toEqual({
+        ...expectedMessageInput,
+        attachments: [
+          {
+            ...attachmentInput,
+            id: "attachment-1",
+            url: "https://storage.example.com/uploads/legacy.png",
+          },
+        ],
+        id: "msg-1",
+        sourceId: null,
+        updatedAt: createdAt,
+      })
+
+      const sendChannelCall = mockChatQueueAdd.mock.calls.find(
+        ([action]) => action === "sendChannelMessage",
+      )
+      expect(sendChannelCall?.[1]).toEqual({
+        data: {
+          contactInbox: whatsappContactInbox,
+          conversation,
+          message: {
+            ...result,
+            clientId: "2002",
+            parentCreatedAt: null,
+          },
+          sendFrom: "inbox",
+        },
+        type: "sendChannelMessage",
+      })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   test("discards forged Telegram options for a non-Telegram destination without changing the legacy result", async () => {
     vi.useFakeTimers()
     vi.setSystemTime(new Date("2026-08-18T12:00:00.000Z"))
@@ -303,6 +522,11 @@ describe("createMessage", () => {
       const whatsappContactInbox = {
         ...contactInbox,
         channel: "whatsapp",
+      }
+      const trustedContentAttributes = {
+        audit: { source: "server" },
+        providerMessageId: "provider-legacy",
+        telegram: { html: "<i>stale server metadata</i>" },
       }
       const legacyResult = await createMessage({
         conversation: conversation as never,
@@ -313,6 +537,7 @@ describe("createMessage", () => {
           replyToMessageId: "reply-legacy",
           replyToMessageCreatedAt: new Date("2026-08-18T11:00:00.000Z"),
         },
+        trustedContentAttributes,
         user: { id: "user-1" } as never,
       })
 
@@ -328,6 +553,7 @@ describe("createMessage", () => {
           channel: "telegram",
           contentAttributes: { attackerControlled: true },
         } as never,
+        trustedContentAttributes,
         user: { id: "user-1" } as never,
       })
 
@@ -337,11 +563,22 @@ describe("createMessage", () => {
       )
       expect(mockRepositoryCreate.mock.calls[1]?.[0]).toEqual(
         expect.objectContaining({
-          contentAttributes: null,
+          contentAttributes: {
+            audit: { source: "server" },
+            providerMessageId: "provider-legacy",
+          },
           parentId: "reply-legacy",
           text: "Legacy plain message",
         }),
       )
+      expect(mockRepositoryCreate.mock.calls[1]?.[0]).not.toHaveProperty(
+        "contentAttributes.attackerControlled",
+      )
+      expect(trustedContentAttributes).toEqual({
+        audit: { source: "server" },
+        providerMessageId: "provider-legacy",
+        telegram: { html: "<i>stale server metadata</i>" },
+      })
     } finally {
       vi.useRealTimers()
     }

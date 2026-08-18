@@ -27,7 +27,9 @@ import { workspaceActionClient } from "@/lib/safe-action"
 import {
   type CreateMessageRequest,
   createMessageRequest,
+  type ManualMessageContentAttributes,
   resolveManualMessageContentAttributes,
+  resolveManualMessageTarget,
 } from "../schema/mutation"
 
 export const createMessageAction = workspaceActionClient
@@ -49,14 +51,12 @@ export const createMessageAction = workspaceActionClient
       message: "Conversation not found",
     })
 
-    const contactInbox = await db.query.contactInboxModel.findFirst({
-      where: {
-        contactId: conversation.contactId,
-        inboxId: parsedInput.inboxId ? parsedInput.inboxId : undefined,
-      },
-      orderBy: {
-        lastMessageAt: "desc",
-      },
+    const contactInboxes = await contactInboxService.listByContactId({
+      contactId: conversation.contactId,
+    })
+    const contactInbox = resolveManualMessageTarget({
+      contactInboxes,
+      inboxId: parsedInput.inboxId,
     })
     if (!contactInbox) {
       throw new ChatbotXException("Inbox not found")
@@ -74,9 +74,16 @@ export const createMessage = async (props: {
   conversation: ConversationModel
   contactInbox: ContactInboxModel
   parsedInput: CreateMessageRequest
+  trustedContentAttributes?: ManualMessageContentAttributes | null
   user?: UserModel
 }) => {
-  const { conversation, parsedInput, user, contactInbox } = props
+  const {
+    conversation,
+    parsedInput,
+    trustedContentAttributes,
+    user,
+    contactInbox,
+  } = props
 
   if ("flowId" in parsedInput) {
     await integrationQueue.add(IntegrationJobAction.sendFlow, {
@@ -126,6 +133,7 @@ export const createMessage = async (props: {
     contentAttributes: resolveManualMessageContentAttributes({
       channel: contactInbox.channel,
       telegram: parsedInput.telegram,
+      trustedContentAttributes,
     }),
   }
 

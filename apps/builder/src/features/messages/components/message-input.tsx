@@ -47,9 +47,10 @@ import { authClient } from "@/lib/auth/auth-client"
 import { useChatStore } from "../../chat/store/chat-store-provider"
 import { createMessageAction } from "../actions/create-message.action"
 import {
+  buildOptimisticManualMessage,
   type CreateMessageRequest,
+  createManualMessageFormReset,
   createMessageRequest,
-  resolveManualMessageContentAttributes,
 } from "../schema/mutation"
 import { FileUploadPreview } from "./file-upload"
 import { InputMenu } from "./input-menu"
@@ -136,52 +137,36 @@ export const MessageInput = () => {
       {
         actionProps: {
           onExecute: ({ input }: { input: unknown }) => {
-            if (
+            const typedInput =
               typeof input === "object" &&
               input !== null &&
               "text" in input &&
               typeof input.text === "string" &&
               input.text
-            ) {
-              const typedInput = input as Extract<
-                CreateMessageRequest,
-                { text: string }
-              >
-              const contactInbox = typedInput.inboxId
-                ? conversation?.contactInboxes.find(
-                    (item) => item.inboxId === typedInput.inboxId,
-                  )
-                : conversation?.contactInboxes[0]
-              const timestamp = new Date()
-              const parentId = typedInput.replyToMessageId ?? null
+                ? (input as Extract<CreateMessageRequest, { text: string }>)
+                : null
 
-              appendMessage({
-                text: typedInput.text,
-                id: createId(),
-                createdAt: timestamp,
-                updatedAt: timestamp,
-                workspaceId: conversation?.workspaceId ?? "",
-                sourceId: null,
-                contactInboxId: contactInbox?.id ?? "",
-                conversationId: conversation?.id ?? "",
-                contentAttributes: resolveManualMessageContentAttributes({
-                  channel: contactInbox?.channel,
-                  telegram: typedInput.telegram,
+            if (typedInput) {
+              const timestamp = new Date()
+              appendMessage(
+                buildOptimisticManualMessage({
+                  conversation,
+                  createdAt: timestamp,
+                  messageId: createId(),
+                  parsedInput: typedInput,
+                  senderId: session?.data?.user.id ?? null,
                 }),
-                messageType: "outgoing",
-                contentType: "text",
-                senderType: "user",
-                senderId: session?.data?.user.id ?? null,
-                clientId: typedInput.clientId,
-                deletedAt: null,
-                type: parentId ? "comment" : "message",
-                parentId,
-                attributes: null,
-                sendError: null,
-              })
+              )
             }
 
-            form.reset()
+            const clientId =
+              typeof input === "object" &&
+              input !== null &&
+              "clientId" in input &&
+              typeof input.clientId === "string"
+                ? input.clientId
+                : ""
+            form.reset(createManualMessageFormReset(clientId))
             textareaRef.current?.focus()
           },
           onSuccess: () => {
@@ -191,7 +176,7 @@ export const MessageInput = () => {
             setReplyToMessage(null)
             textareaRef.current?.focus()
             resetFormAndAction()
-            form.setValue("clientId", createId())
+            form.reset(createManualMessageFormReset(createId()))
           },
         },
         formProps: {

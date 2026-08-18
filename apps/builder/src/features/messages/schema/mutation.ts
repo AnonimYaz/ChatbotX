@@ -7,6 +7,8 @@ import { zodBigintAsString } from "@chatbotx.io/utils"
 import { z } from "zod"
 
 const MAX_FILE_SIZE = 5 * 1000 * 1000
+const MANUAL_MESSAGE_DECIMAL_ID_PATTERN = /^\d+$/
+const MANUAL_MESSAGE_LEADING_ZERO_PATTERN = /^0+/
 const manualTelegramMessageOptionsSchema = telegramMessageOptionsSchema.strict()
 
 const createMessageMetadataShape = {
@@ -90,19 +92,154 @@ export const createMessageRequest = z
   })
 export type CreateMessageRequest = z.infer<typeof createMessageRequest>
 
+export type ManualMessageContentAttributes = Record<string, unknown> & {
+  telegram?: TelegramMessageOptions
+}
+
+type ManualMessageTarget = {
+  channel?: string | null
+  id: string
+  inboxId: string
+  lastMessageAt?: Date | string | null
+}
+
+const manualMessageTargetTimestamp = (
+  lastMessageAt: ManualMessageTarget["lastMessageAt"],
+) => {
+  if (lastMessageAt === null || lastMessageAt === undefined) {
+    return Number.NEGATIVE_INFINITY
+  }
+
+  const timestamp = new Date(lastMessageAt).getTime()
+  return Number.isFinite(timestamp) ? timestamp : Number.NEGATIVE_INFINITY
+}
+
+const isHigherManualMessageTargetId = (
+  candidateId: string,
+  currentId: string,
+) => {
+  if (
+    MANUAL_MESSAGE_DECIMAL_ID_PATTERN.test(candidateId) &&
+    MANUAL_MESSAGE_DECIMAL_ID_PATTERN.test(currentId)
+  ) {
+    const normalizedCandidateId =
+      candidateId.replace(MANUAL_MESSAGE_LEADING_ZERO_PATTERN, "") || "0"
+    const normalizedCurrentId =
+      currentId.replace(MANUAL_MESSAGE_LEADING_ZERO_PATTERN, "") || "0"
+
+    if (normalizedCandidateId.length !== normalizedCurrentId.length) {
+      return normalizedCandidateId.length > normalizedCurrentId.length
+    }
+
+    return normalizedCandidateId > normalizedCurrentId
+  }
+
+  return candidateId > currentId
+}
+
+export const resolveManualMessageTarget = <
+  Target extends ManualMessageTarget,
+>(props: {
+  contactInboxes: readonly Target[]
+  inboxId?: string
+}): Target | undefined => {
+  if (props.inboxId !== undefined) {
+    return props.contactInboxes.find(
+      (contactInbox) => contactInbox.inboxId === props.inboxId,
+    )
+  }
+
+  let newestContactInbox: Target | undefined
+  let newestTimestamp = Number.NEGATIVE_INFINITY
+
+  for (const contactInbox of props.contactInboxes) {
+    const timestamp = manualMessageTargetTimestamp(contactInbox.lastMessageAt)
+    if (
+      newestContactInbox === undefined ||
+      timestamp > newestTimestamp ||
+      (timestamp === newestTimestamp &&
+        isHigherManualMessageTargetId(contactInbox.id, newestContactInbox.id))
+    ) {
+      newestContactInbox = contactInbox
+      newestTimestamp = timestamp
+    }
+  }
+
+  return newestContactInbox
+}
+
 export const resolveManualMessageContentAttributes = (props: {
   channel?: string | null
   telegram?: TelegramMessageOptions
-}): { telegram: TelegramMessageOptions } | null => {
+  trustedContentAttributes?: ManualMessageContentAttributes | null
+}): ManualMessageContentAttributes | null => {
+  const contentAttributes: ManualMessageContentAttributes = Object.fromEntries(
+    Object.entries(props.trustedContentAttributes ?? {}).filter(
+      ([key]) => key !== "telegram",
+    ),
+  )
+
   if (
-    props.channel !== channelTypes.enum.telegram ||
-    props.telegram === undefined
+    props.channel === channelTypes.enum.telegram &&
+    props.telegram !== undefined
   ) {
-    return null
+    contentAttributes.telegram = manualTelegramMessageOptionsSchema.parse(
+      props.telegram,
+    )
   }
 
+  return Object.keys(contentAttributes).length > 0 ? contentAttributes : null
+}
+
+export const createManualMessageFormReset = (clientId: string) => ({
+  clientId,
+  files: [] as File[],
+  replyToMessageCreatedAt: undefined,
+  replyToMessageId: undefined,
+  telegram: undefined,
+  text: "",
+})
+
+export const buildOptimisticManualMessage = (props: {
+  conversation?: {
+    contactInboxes: readonly ManualMessageTarget[]
+    id: string
+    workspaceId: string
+  } | null
+  createdAt: Date
+  messageId: string
+  parsedInput: Extract<CreateMessageRequest, { text: string }>
+  senderId: string | null
+}) => {
+  const contactInbox = resolveManualMessageTarget({
+    contactInboxes: props.conversation?.contactInboxes ?? [],
+    inboxId: props.parsedInput.inboxId,
+  })
+  const parentId = props.parsedInput.replyToMessageId ?? null
+
   return {
-    telegram: manualTelegramMessageOptionsSchema.parse(props.telegram),
+    attributes: null,
+    clientId: props.parsedInput.clientId,
+    contactInboxId: contactInbox?.id ?? "",
+    contentAttributes: resolveManualMessageContentAttributes({
+      channel: contactInbox?.channel,
+      telegram: props.parsedInput.telegram,
+    }),
+    contentType: "text" as const,
+    conversationId: props.conversation?.id ?? "",
+    createdAt: props.createdAt,
+    deletedAt: null,
+    id: props.messageId,
+    messageType: "outgoing" as const,
+    parentId,
+    sendError: null,
+    senderId: props.senderId,
+    senderType: "user" as const,
+    sourceId: null,
+    text: props.parsedInput.text,
+    type: parentId ? ("comment" as const) : ("message" as const),
+    updatedAt: props.createdAt,
+    workspaceId: props.conversation?.workspaceId ?? "",
   }
 }
 
