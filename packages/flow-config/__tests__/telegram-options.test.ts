@@ -39,6 +39,8 @@ const validDraftSequence = {
   updates: [validDraftUpdate],
 }
 
+const astralEmoji = "😀"
+
 const makeDraftUpdates = (count: number) =>
   Array.from({ length: count }, (_, index) => ({
     html: `<b>Draft ${index + 1}</b>`,
@@ -162,6 +164,13 @@ describe("telegramMessageOptionsSchema", () => {
   })
 
   it.each([
+    ["an unknown key", { unknownKey: true }],
+    ["snake_case message_effect_id", { message_effect_id: "effect-42" }],
+  ])("rejects %s", (_label, input) => {
+    expect(telegramMessageOptionsSchema.safeParse(input).success).toBe(false)
+  })
+
+  it.each([
     "x",
     "x".repeat(256),
     "  effect-id  ",
@@ -185,6 +194,20 @@ describe("telegramMessageOptionsSchema", () => {
     expect(
       telegramMessageOptionsSchema.safeParse({
         messageEffectId: "x".repeat(257),
+      }).success,
+    ).toBe(false)
+  })
+
+  it("accepts 256 astral emoji code points in a message effect ID", () => {
+    const input = { messageEffectId: astralEmoji.repeat(256) }
+
+    expect(telegramMessageOptionsSchema.parse(input)).toEqual(input)
+  })
+
+  it("rejects 257 astral emoji code points in a message effect ID", () => {
+    expect(
+      telegramMessageOptionsSchema.safeParse({
+        messageEffectId: astralEmoji.repeat(257),
       }).success,
     ).toBe(false)
   })
@@ -228,6 +251,13 @@ describe("telegramCaptionOptionsSchema", () => {
       }).success,
     ).toBe(false)
   })
+
+  it.each([
+    ["an unknown key", { unknownKey: true }],
+    ["snake_case has_spoiler", { has_spoiler: true }],
+  ])("rejects %s", (_label, input) => {
+    expect(telegramCaptionOptionsSchema.safeParse(input).success).toBe(false)
+  })
 })
 
 describe("telegramLinkPreviewOptionsSchema", () => {
@@ -250,6 +280,9 @@ describe("telegramLinkPreviewOptionsSchema", () => {
   })
 
   it.each([
+    "not a url",
+    "example.com",
+    "//example.com",
     "tg://resolve?domain=chatbotx",
     "javascript:alert(1)",
     "data:text/plain,preview",
@@ -267,6 +300,15 @@ describe("telegramLinkPreviewOptionsSchema", () => {
         preferLargeMedia: true,
       }).success,
     ).toBe(false)
+  })
+
+  it.each([
+    ["an unknown key", { unknownKey: true }],
+    ["snake_case show_above_text", { show_above_text: true }],
+  ])("rejects %s", (_label, input) => {
+    expect(telegramLinkPreviewOptionsSchema.safeParse(input).success).toBe(
+      false,
+    )
   })
 })
 
@@ -287,6 +329,16 @@ describe("telegramButtonAppearanceSchema", () => {
     expect(
       telegramButtonAppearanceSchema.safeParse({ style: "warning" }).success,
     ).toBe(false)
+  })
+
+  it.each([
+    ["an unknown key", { unknownKey: true }],
+    [
+      "snake_case icon_custom_emoji_id",
+      { icon_custom_emoji_id: "custom-emoji-id" },
+    ],
+  ])("rejects %s", (_label, input) => {
+    expect(telegramButtonAppearanceSchema.safeParse(input).success).toBe(false)
   })
 
   it.each([
@@ -316,6 +368,20 @@ describe("telegramButtonAppearanceSchema", () => {
       }).success,
     ).toBe(false)
   })
+
+  it("accepts 256 astral emoji code points in a custom emoji ID", () => {
+    const input = { iconCustomEmojiId: astralEmoji.repeat(256) }
+
+    expect(telegramButtonAppearanceSchema.parse(input)).toEqual(input)
+  })
+
+  it("rejects 257 astral emoji code points in a custom emoji ID", () => {
+    expect(
+      telegramButtonAppearanceSchema.safeParse({
+        iconCustomEmojiId: astralEmoji.repeat(257),
+      }).success,
+    ).toBe(false)
+  })
 })
 
 describe("telegramDraftSequenceSchema", () => {
@@ -331,11 +397,18 @@ describe("telegramDraftSequenceSchema", () => {
     expect(telegramDraftSequenceSchema.parse(input)).toEqual(input)
   })
 
-  it.each([0, 2 ** 31, 1.5])("rejects the draft ID %s", (draftId) => {
+  it.each([-1, 0, 2 ** 31, 1.5])("rejects the draft ID %s", (draftId) => {
     expect(
       telegramDraftSequenceSchema.safeParse(makeDraftSequence({ draftId }))
         .success,
     ).toBe(false)
+  })
+
+  it.each([
+    ["an unknown key", makeDraftSequence({ unknownKey: true })],
+    ["snake_case draft_id", makeDraftSequence({ draft_id: 2 })],
+  ])("rejects %s", (_label, input) => {
+    expect(telegramDraftSequenceSchema.safeParse(input).success).toBe(false)
   })
 
   it.each([
