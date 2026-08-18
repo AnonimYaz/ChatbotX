@@ -1,4 +1,9 @@
-import type { TelegramMessageEntity, TelegramUser } from "../src/telegram"
+import type {
+  TelegramMessageEntity,
+  TelegramRichDraftMessage,
+  TelegramRichMessage,
+  TelegramUser,
+} from "../src/telegram"
 
 export const validTelegramUser: TelegramUser = {
   id: 42,
@@ -117,4 +122,45 @@ export const boldWithSpecializedField: TelegramMessageEntity = {
   length: 1,
   // @ts-expect-error bold entities do not permit specialized fields
   url: "https://example.com",
+}
+
+export const validTelegramRichMessages: readonly TelegramRichMessage[] = [
+  { html: "<b>Hello</b>" },
+  { markdown: "**Hello**" },
+  { blocks: [{ type: "paragraph", text: "Hello" }] },
+]
+
+export const validTelegramRichDraftMessages: readonly TelegramRichDraftMessage[] =
+  [
+    { html: "<b>Hello</b>" },
+    { markdown: "**Hello**" },
+    { blocks: [{ type: "thinking", text: "Working" }] },
+  ]
+
+// @ts-expect-error rich messages require exactly one representation
+export const richMessageWithoutRepresentation: TelegramRichMessage = {
+  isRtl: true,
+}
+
+// @ts-expect-error rich messages cannot combine HTML and Markdown
+export const richMessageWithHtmlAndMarkdown: TelegramRichMessage = {
+  html: "<b>Hello</b>",
+  markdown: "**Hello**",
+}
+
+export const richMessageWithHtmlAndBlocks: TelegramRichMessage = {
+  html: "<b>Hello</b>",
+  // @ts-expect-error rich messages cannot combine HTML and blocks
+  blocks: [{ type: "paragraph", text: "Hello" }],
+}
+
+// @ts-expect-error rich-message drafts require exactly one representation
+export const richDraftWithoutRepresentation: TelegramRichDraftMessage = {
+  skipEntityDetection: true,
+}
+
+export const richDraftWithMarkdownAndBlocks: TelegramRichDraftMessage = {
+  markdown: "**Hello**",
+  // @ts-expect-error rich-message drafts cannot combine Markdown and blocks
+  blocks: [{ type: "paragraph", text: "Hello" }],
 }

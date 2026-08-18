@@ -6,6 +6,8 @@ import {
   TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH,
   TELEGRAM_RICH_MESSAGE_MAX_TABLE_COLUMNS,
   TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS,
+  telegramInputRichBlockSchema,
+  telegramInputRichMessageMediaSchema,
   telegramMessageBlockSchema,
   telegramMessageEntitySchema,
   telegramMessageEntityTypes,
@@ -16,6 +18,11 @@ import {
   telegramUserSchema,
   validateTelegramEntityRanges,
 } from "../src/telegram"
+
+const RAW_JSON_MAX_DEPTH = 64
+const RAW_JSON_MAX_NODES = 50_000
+const RAW_JSON_MAX_PROPERTIES = 100_000
+const RAW_JSON_MAX_STRING_CODE_POINTS = 1_000_000
 
 const entityCases = [
   ["mention", {}],
@@ -101,6 +108,16 @@ const nestedProviderMetadata = (depth: number): unknown => {
   }
 
   return metadata
+}
+
+const jsonValueAtDepth = (depth: number): unknown => {
+  let value: unknown = "leaf"
+
+  for (let level = 0; level < depth; level += 1) {
+    value = { child: value }
+  }
+
+  return value
 }
 
 const mediaItem = (
@@ -694,11 +711,18 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     expect(
       telegramRichMessageSchema.safeParse({ blocks: atLimit }).success,
     ).toBe(true)
-    expect(
-      telegramRichMessageSchema.safeParse({
-        blocks: [...atLimit, paragraphBlock()],
-      }).success,
-    ).toBe(false)
+    const overLimit = telegramRichMessageSchema.safeParse({
+      blocks: [...atLimit, paragraphBlock()],
+    })
+
+    expect(overLimit.success).toBe(false)
+    if (!overLimit.success) {
+      expect(
+        overLimit.error.issues.some(
+          (issue) => issue.code === "too_big" && issue.path[0] === "blocks",
+        ),
+      ).toBe(true)
+    }
   })
 
   it("counts list items and their nested blocks toward the recursive block limit", () => {
@@ -1119,6 +1143,167 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     }
 
     expect(telegramRichMessageSchema.parse(value)).toEqual(value)
+  })
+
+  it("rejects raw JSON deeper than 64 levels", () => {
+    expect(
+      telegramInputRichBlockSchema.safeParse({
+        type: "paragraph",
+        metadata: jsonValueAtDepth(RAW_JSON_MAX_DEPTH - 1),
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramInputRichBlockSchema.safeParse({
+        type: "paragraph",
+        metadata: jsonValueAtDepth(RAW_JSON_MAX_DEPTH),
+      }).success,
+    ).toBe(false)
+  })
+
+  it("rejects raw JSON with more than 50,000 expanded objects", () => {
+    const metadata = Array.from({ length: RAW_JSON_MAX_NODES + 1 }, () => ({}))
+
+    expect(
+      telegramInputRichBlockSchema.safeParse({
+        type: "paragraph",
+        metadata,
+      }).success,
+    ).toBe(false)
+  })
+
+  it("rejects raw JSON with more than 100,000 properties", () => {
+    const metadata: Record<string, null> = {}
+    for (let index = 0; index <= RAW_JSON_MAX_PROPERTIES; index += 1) {
+      metadata[`property_${index}`] = null
+    }
+
+    expect(
+      telegramInputRichBlockSchema.safeParse({
+        type: "paragraph",
+        metadata,
+      }).success,
+    ).toBe(false)
+  })
+
+  it("rejects more than 1,000,000 raw string code points", () => {
+    expect(
+      telegramInputRichBlockSchema.safeParse({
+        type: "paragraph",
+        metadata: "😀".repeat(RAW_JSON_MAX_STRING_CODE_POINTS + 1),
+      }).success,
+    ).toBe(false)
+  })
+
+  it("rejects repeated object identities as non-tree JSON", () => {
+    const shared = { provider: "shared" }
+
+    expect(
+      telegramInputRichBlockSchema.safeParse({
+        type: "paragraph",
+        first: shared,
+        second: shared,
+      }).success,
+    ).toBe(false)
+  })
+
+  it("rejects Array subclass instances", () => {
+    class ProviderArray extends Array<unknown> {}
+
+    expect(
+      telegramInputRichBlockSchema.safeParse({
+        type: "paragraph",
+        metadata: new ProviderArray("provider"),
+      }).success,
+    ).toBe(false)
+  })
+
+  it("rejects arrays with replaced prototypes", () => {
+    const nullPrototypeArray = ["provider"]
+    Object.setPrototypeOf(nullPrototypeArray, null)
+    const customPrototypeArray = ["provider"]
+    Object.setPrototypeOf(customPrototypeArray, Object.create(Array.prototype))
+
+    for (const metadata of [nullPrototypeArray, customPrototypeArray]) {
+      expect(
+        telegramInputRichBlockSchema.safeParse({
+          type: "paragraph",
+          metadata,
+        }).success,
+      ).toBe(false)
+    }
+  })
+
+  it("rejects arrays with inherited dangerous keys", () => {
+    const customPrototype = Object.create(Array.prototype)
+    Object.defineProperty(customPrototype, "prototype", {
+      enumerable: true,
+      value: { polluted: true },
+    })
+    const metadata = ["provider"]
+    Object.setPrototypeOf(metadata, customPrototype)
+
+    expect(
+      telegramInputRichBlockSchema.safeParse({
+        type: "paragraph",
+        metadata,
+      }).success,
+    ).toBe(false)
+  })
+
+  it("accepts normal JSON arrays", () => {
+    const value = {
+      type: "paragraph",
+      metadata: [null, true, 3, "provider", { nested: ["value"] }],
+    }
+
+    expect(telegramInputRichBlockSchema.parse(value)).toEqual(value)
+  })
+
+  it("applies safe JSON validation to standalone media schemas", () => {
+    const metadata: Record<string, unknown> = {}
+    metadata.self = metadata
+
+    expect(
+      telegramInputRichMessageMediaSchema.safeParse({
+        id: "photo_1",
+        media: {
+          type: "photo",
+          media: "https://example.com/photo.jpg",
+          metadata,
+        },
+      }).success,
+    ).toBe(false)
+  })
+
+  it("rejects grossly oversized block, list, and table arrays", () => {
+    const grossCount = TELEGRAM_RICH_MESSAGE_MAX_BLOCKS * 3
+    const cases = [
+      {
+        blocks: Array.from({ length: grossCount }, () => ({
+          type: "divider",
+        })),
+      },
+      {
+        blocks: [
+          {
+            type: "list",
+            items: Array.from({ length: grossCount }, () => ({ blocks: [] })),
+          },
+        ],
+      },
+      {
+        blocks: [
+          {
+            type: "table",
+            cells: Array.from({ length: grossCount }, () => []),
+          },
+        ],
+      },
+    ]
+
+    for (const value of cases) {
+      expect(telegramRichMessageSchema.safeParse(value).success).toBe(false)
+    }
   })
 
   it("allows thinking blocks only in drafts, including when nested", () => {
