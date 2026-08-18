@@ -1,10 +1,12 @@
-import { describe, expect, test } from "vitest"
+import { describe, expect, test, vi } from "vitest"
 import {
   serializeFormattedText,
   TELEGRAM_FORMATTED_TEXT_LIMITS,
 } from "@/features/telegram/lib/serialize-formatted-text"
 
+const BLOCKQUOTE_NESTING_ERROR_PATTERN = /blockquote|nest/i
 const CIRCULAR_ERROR_PATTERN = /circular/i
+const COMPATIBILITY_ERROR_PATTERN = /compatible|mark|anchor|code|nest/i
 const DATA_PROPERTY_ERROR_PATTERN = /data|property|document/i
 const DENSE_ARRAY_ERROR_PATTERN = /dense|array|content/i
 const DEPTH_ERROR_PATTERN = /depth|nest/i
@@ -15,7 +17,6 @@ const LOCALIZED_TIME_ERROR_PATTERN = /localized time|format|Unix/i
 const MARK_ERROR_PATTERN = /mark/i
 const NODE_ERROR_PATTERN = /node/i
 const NODE_WORK_ERROR_PATTERN = /node|work/i
-const PLAIN_OBJECT_ERROR_PATTERN = /plain|document|object/i
 const SYMBOL_PROPERTY_ERROR_PATTERN = /symbol|property|document/i
 const TEXT_WORK_ERROR_PATTERN = /text|work|length/i
 
@@ -99,6 +100,87 @@ describe("serializeFormattedText", () => {
     expect(serializeFormattedText(document).html).toBe("<i><b>ordered</b></i>")
   })
 
+  test("keeps supported style and anchor nesting byte-identical", () => {
+    const document = documentWith([
+      paragraphWith([
+        textWith("stable & linked", [
+          { type: "bold" },
+          { type: "link", attrs: { href: "https://example.com/stable" } },
+          { type: "italic" },
+        ]),
+      ]),
+    ])
+
+    expect(serializeFormattedText(document).html).toBe(
+      '<b><a href="https://example.com/stable"><i>stable &amp; linked</i></a></b>',
+    )
+  })
+
+  test.each<[string, unknown[]]>([
+    [
+      "a link and text mention",
+      [
+        { type: "link", attrs: { href: "https://example.com/one" } },
+        { type: "textMention", attrs: { userId: "42" } },
+      ],
+    ],
+    [
+      "two links",
+      [
+        { type: "link", attrs: { href: "https://example.com/one" } },
+        { type: "link", attrs: { href: "https://example.com/two" } },
+      ],
+    ],
+    [
+      "two text mentions",
+      [
+        { type: "textMention", attrs: { userId: "42" } },
+        { type: "textMention", attrs: { userId: "43" } },
+      ],
+    ],
+  ])("rejects overlapping anchor-producing marks: %s", (_label, marks) => {
+    const document = documentWith([paragraphWith([textWith("nested", marks)])])
+
+    expect(() => serializeFormattedText(document)).toThrow(
+      COMPATIBILITY_ERROR_PATTERN,
+    )
+  })
+
+  test.each<[string, unknown]>([
+    ["bold", { type: "bold" }],
+    ["italic", { type: "italic" }],
+    ["underline", { type: "underline" }],
+    ["strike", { type: "strike" }],
+    ["spoiler", { type: "spoiler" }],
+    ["link", { type: "link", attrs: { href: "https://example.com" } }],
+    ["text mention", { type: "textMention", attrs: { userId: "42" } }],
+    ["custom emoji", { type: "customEmoji", attrs: { emojiId: "1" } }],
+    [
+      "localized time",
+      { type: "localizedTime", attrs: { format: "r", unix: 1 } },
+    ],
+  ])("rejects code combined with the %s mark", (_label, otherMark) => {
+    const document = documentWith([
+      paragraphWith([textWith("incompatible", [{ type: "code" }, otherMark])]),
+    ])
+
+    expect(() => serializeFormattedText(document)).toThrow(
+      COMPATIBILITY_ERROR_PATTERN,
+    )
+  })
+
+  test("rejects formatting outside code regardless of mark order", () => {
+    const document = documentWith([
+      paragraphWith([
+        textWith("incompatible", [{ type: "bold" }, { type: "code" }]),
+      ]),
+    ])
+
+    expect(() => serializeFormattedText(document)).toThrow(
+      COMPATIBILITY_ERROR_PATTERN,
+    )
+  })
+
   test("serializes strict custom emoji and localized-time marks exactly", () => {
     const document = documentWith([
       paragraphWith([
@@ -149,7 +231,7 @@ describe("serializeFormattedText", () => {
     })
   })
 
-  test("preserves whitespace, line breaks, tabs, and Unicode", () => {
+  test("keeps plain legacy whitespace and Unicode byte-identical", () => {
     const source = "  👩🏽‍💻\tمرحبا\nनमस्ते  "
     const document = documentWith([paragraphWith([textWith(source)])])
 
@@ -214,6 +296,28 @@ describe("serializeFormattedText", () => {
     )
   })
 
+  test("bounds ID digit length before BigInt parsing", () => {
+    const bigintSpy = vi.spyOn(globalThis, "BigInt").mockImplementation(() => {
+      throw new Error("oversized IDs must not reach BigInt")
+    })
+    const document = documentWith([
+      paragraphWith([
+        textWith("🙂", [
+          { type: "customEmoji", attrs: { emojiId: "1".repeat(20) } },
+        ]),
+      ]),
+    ])
+
+    try {
+      expect(() => serializeFormattedText(document)).toThrow(
+        EMOJI_ID_ERROR_PATTERN,
+      )
+      expect(bigintSpy).not.toHaveBeenCalled()
+    } finally {
+      bigintSpy.mockRestore()
+    }
+  })
+
   test.each([
     { format: "rr", unix: 1_700_000_000 },
     { format: "Dw", unix: 1_700_000_000 },
@@ -247,42 +351,192 @@ describe("serializeFormattedText", () => {
     )
   })
 
-  test("rejects inherited objects, accessors, symbols, and sparse arrays", () => {
-    const inheritedDocument = Object.create({ type: "doc" })
-    const sparseContent = new Array(1)
-    const accessorDocument = Object.defineProperty({}, "type", {
-      enumerable: true,
-      get: () => {
-        throw new Error("must not execute")
+  test.each<[string, unknown, string]>([
+    [
+      "root object",
+      new Proxy(documentWith([paragraphWith([textWith("proxied root")])]), {}),
+      "proxied root",
+    ],
+    [
+      "nested node",
+      documentWith([new Proxy(paragraphWith([textWith("proxied node")]), {})]),
+      "proxied node",
+    ],
+    [
+      "nested array",
+      documentWith(new Proxy([paragraphWith([textWith("proxied array")])], {})),
+      "proxied array",
+    ],
+  ])("canonicalizes a transparent proxy at the %s boundary", (_label, value, html) => {
+    expect(serializeFormattedText(value).html).toBe(html)
+  })
+
+  test("snapshots a stateful descriptor proxy exactly once", () => {
+    let textDescriptorReads = 0
+    const target = textWith("first")
+    const statefulText = new Proxy(target, {
+      getOwnPropertyDescriptor: (object, key) => {
+        const descriptor = Reflect.getOwnPropertyDescriptor(object, key)
+        if (key !== "text" || !(descriptor && "value" in descriptor)) {
+          return descriptor
+        }
+        textDescriptorReads += 1
+        return {
+          ...descriptor,
+          value: textDescriptorReads % 2 === 1 ? "first" : "second",
+        }
       },
     })
+    const document = documentWith([paragraphWith([statefulText])])
+
+    expect(serializeFormattedText(document).plainText).toBe("first")
+    expect(textDescriptorReads).toBe(1)
+  })
+
+  test("canonicalizes a throwing ordinary-read proxy without invoking its get trap", () => {
+    let ordinaryReads = 0
+    const document = new Proxy(
+      documentWith([paragraphWith([textWith("never read")])]),
+      {
+        get: () => {
+          ordinaryReads += 1
+          throw new Error("ordinary reads are forbidden")
+        },
+      },
+    )
+
+    expect(serializeFormattedText(document).plainText).toBe("never read")
+    expect(ordinaryReads).toBe(0)
+  })
+
+  test("rejects revoked proxies", () => {
+    const revocable = Proxy.revocable(
+      documentWith([paragraphWith([textWith("revoked")])]),
+      {},
+    )
+    revocable.revoke()
+
+    expect(() => serializeFormattedText(revocable.proxy)).toThrow(TypeError)
+  })
+
+  test("rejects root and nested accessors without invoking them", () => {
+    let accessorCalls = 0
+    const getter = () => {
+      accessorCalls += 1
+      throw new Error("accessors must not execute")
+    }
+    const accessorDocument = Object.defineProperty({}, "type", {
+      enumerable: true,
+      get: getter,
+    })
+    const accessorText = Object.defineProperty(textWith("safe"), "text", {
+      configurable: true,
+      enumerable: true,
+      get: getter,
+    })
+    const accessorContent = [paragraphWith([textWith("safe")])]
+    Object.defineProperty(accessorContent, "0", {
+      configurable: true,
+      enumerable: true,
+      get: getter,
+    })
+
+    expect(() => serializeFormattedText(accessorDocument)).toThrow(
+      DATA_PROPERTY_ERROR_PATTERN,
+    )
+    expect(() =>
+      serializeFormattedText(
+        documentWith([paragraphWith([accessorText as unknown])]),
+      ),
+    ).toThrow(DATA_PROPERTY_ERROR_PATTERN)
+    expect(() =>
+      serializeFormattedText({ type: "doc", content: accessorContent }),
+    ).toThrow(DENSE_ARRAY_ERROR_PATTERN)
+    expect(accessorCalls).toBe(0)
+  })
+
+  test.each<[string, unknown]>([
+    ["inherited root", Object.create({ type: "doc" })],
+    [
+      "null-prototype nested node",
+      documentWith([
+        Object.assign(Object.create(null), paragraphWith([textWith("x")])),
+      ]),
+    ],
+    [
+      "custom-prototype array",
+      documentWith(
+        Object.setPrototypeOf([paragraphWith([textWith("x")])], null),
+      ),
+    ],
+  ])("rejects custom prototypes: %s", (_label, value) => {
+    expect(() => serializeFormattedText(value)).toThrow(TypeError)
+  })
+
+  test("rejects symbols and sparse arrays", () => {
+    const sparseContent = new Array(1)
     const symbolDocument = { type: "doc", content: [] } as Record<
       PropertyKey,
       unknown
     >
     symbolDocument[Symbol("hidden")] = "value"
 
-    expect(() => serializeFormattedText(inheritedDocument)).toThrow(
-      PLAIN_OBJECT_ERROR_PATTERN,
-    )
     expect(() =>
       serializeFormattedText({ type: "doc", content: sparseContent }),
     ).toThrow(DENSE_ARRAY_ERROR_PATTERN)
-    expect(() => serializeFormattedText(accessorDocument)).toThrow(
-      DATA_PROPERTY_ERROR_PATTERN,
-    )
     expect(() => serializeFormattedText(symbolDocument)).toThrow(
       SYMBOL_PROPERTY_ERROR_PATTERN,
     )
   })
 
-  test("rejects circular values, unknown nodes, and unknown marks", () => {
+  test("rejects every non-index own array key without invoking accessors", () => {
+    let accessorCalls = 0
+    const content = [paragraphWith([textWith("safe")])]
+    Object.defineProperty(content, "4294967295", {
+      enumerable: true,
+      get: () => {
+        accessorCalls += 1
+        throw new Error("non-index accessors must not execute")
+      },
+    })
+
+    expect(() => serializeFormattedText({ type: "doc", content })).toThrow(
+      DENSE_ARRAY_ERROR_PATTERN,
+    )
+    expect(accessorCalls).toBe(0)
+  })
+
+  test("enforces the own-property work budget before reading descriptors", () => {
+    let descriptorReads = 0
+    const keys = Array.from(
+      { length: TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes + 1 },
+      (_, index) => `extra${index}`,
+    )
+    const overBudget = new Proxy(
+      {},
+      {
+        getOwnPropertyDescriptor: () => {
+          descriptorReads += 1
+          throw new Error("descriptors must not be read after the budget fails")
+        },
+        ownKeys: () => keys,
+      },
+    )
+
+    expect(() => serializeFormattedText(overBudget)).toThrow(RangeError)
+    expect(descriptorReads).toBe(0)
+  })
+
+  test("rejects circular values", () => {
     const circular = { type: "doc", content: [] as unknown[] }
     circular.content.push(circular)
 
     expect(() => serializeFormattedText(circular)).toThrow(
       CIRCULAR_ERROR_PATTERN,
     )
+  })
+
+  test("rejects unknown nodes and marks", () => {
     expect(() =>
       serializeFormattedText(documentWith([{ type: "script", text: "x" }])),
     ).toThrow(NODE_ERROR_PATTERN)
@@ -291,6 +545,41 @@ describe("serializeFormattedText", () => {
         documentWith([paragraphWith([textWith("x", [{ type: "rainbow" }])])]),
       ),
     ).toThrow(MARK_ERROR_PATTERN)
+  })
+
+  test("rejects blockquotes nested inside blockquotes", () => {
+    const document = documentWith([
+      {
+        type: "blockquote",
+        content: [
+          {
+            type: "blockquote",
+            content: [paragraphWith([textWith("nested quote")])],
+          },
+        ],
+      },
+    ])
+
+    expect(() => serializeFormattedText(document)).toThrow(
+      BLOCKQUOTE_NESTING_ERROR_PATTERN,
+    )
+  })
+
+  test("counts code-block text children toward bounded node work", () => {
+    const hardBreaks = Array.from(
+      { length: TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes - 3 },
+      () => ({ type: "hardBreak" }),
+    )
+    const codeBlock = {
+      type: "codeBlock",
+      content: [textWith("work boundary")],
+    }
+
+    expect(() =>
+      serializeFormattedText(
+        documentWith([paragraphWith(hardBreaks), codeBlock]),
+      ),
+    ).toThrow(NODE_WORK_ERROR_PATTERN)
   })
 
   test("bounds structural depth, node work, and cumulative text work", () => {
@@ -322,6 +611,24 @@ describe("serializeFormattedText", () => {
     expect(() =>
       serializeFormattedText(documentWith([paragraphWith([tooMuchText])])),
     ).toThrow(TEXT_WORK_ERROR_PATTERN)
+  })
+
+  test("returns output detached from later source mutations", () => {
+    const linkMark = {
+      type: "link",
+      attrs: { href: "https://example.com/original" },
+    }
+    const textNode = textWith("original", [linkMark])
+    const document = documentWith([paragraphWith([textNode])])
+
+    const result = serializeFormattedText(document)
+    textNode.text = "mutated"
+    linkMark.attrs.href = "https://example.com/mutated"
+
+    expect(result).toEqual({
+      html: '<a href="https://example.com/original">original</a>',
+      plainText: "original",
+    })
   })
 
   test("returns deterministic output without mutating the source", () => {

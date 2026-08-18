@@ -15,17 +15,30 @@ type SerializedFragment = {
 }
 
 type SerializationState = {
-  activeObjects: WeakSet<object>
   nodeCount: number
+  ownKeyCount: number
+  seenObjects: WeakSet<object>
   textCodeUnits: number
 }
 
 type DataProperties = ReadonlyMap<string, unknown>
 
+type ParsedMark = Readonly<{
+  closeTag: string
+  kind: "anchor" | "code" | "other"
+  openTag: string
+}>
+
 const MAX_SIGNED_64_BIT_INTEGER = 9_223_372_036_854_775_807n
+const MAX_SIGNED_64_BIT_INTEGER_DIGITS = 19
 const MAX_MARKS_PER_TEXT_NODE = 32
+const MAX_ARRAY_INDEX_DIGITS = 10
+const MAX_PROPERTY_NAME_CODE_UNITS = 64
 const MAX_URL_CODE_UNITS = 2048
-const ARRAY_INDEX = /^(?:0|[1-9][0-9]*)$/u
+const MAX_OWN_KEY_WORK =
+  TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes * (MAX_MARKS_PER_TEXT_NODE * 6 + 32)
+const MAX_ARRAY_INDEX = 4_294_967_294
+const ARRAY_INDEX = /^(?:0|[1-9][0-9]{0,9})$/u
 const PERCENT_ENCODED_CONTROL_CHARACTER = /%(?:0[0-9a-f]|1[0-9a-f]|7f)/iu
 const TELEGRAM_TIME_FORMAT = /^(?:r|w?D?T?)$/u
 const PREFORMATTED_LANGUAGE = /^[A-Za-z0-9][A-Za-z0-9_+#.-]{0,31}$/u
@@ -50,21 +63,115 @@ const escapeHtmlText = (value: string): string =>
 const escapeHtmlAttribute = (value: string): string =>
   escapeHtmlText(value).replaceAll('"', "&quot;")
 
-const readDataProperties = (value: unknown, label: string): DataProperties => {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    throw new TypeError(`${label} must be a plain data object`)
+const failUnsafeInspection = (label: string): never => {
+  throw new TypeError(`${label} could not be inspected as safe data`)
+}
+
+const claimSourceObject = (value: object, state: SerializationState): void => {
+  if (state.seenObjects.has(value)) {
+    throw new TypeError(
+      "Formatted text contains a circular or repeated object identity",
+    )
   }
-  if (Object.getPrototypeOf(value) !== Object.prototype) {
-    throw new TypeError(`${label} must be a plain data object`)
+  state.seenObjects.add(value)
+}
+
+const readOwnKeys = (
+  value: object,
+  label: string,
+  maxKeys: number,
+  state: SerializationState,
+): readonly (string | symbol)[] => {
+  claimSourceObject(value, state)
+
+  let keys: readonly (string | symbol)[]
+  try {
+    keys = Reflect.ownKeys(value)
+  } catch {
+    return failUnsafeInspection(label)
   }
 
-  const properties = new Map<string, unknown>()
-  for (const key of Reflect.ownKeys(value)) {
+  if (keys.length > maxKeys) {
+    throw new RangeError(`${label} own-property work exceeds the allowed limit`)
+  }
+  if (state.ownKeyCount > MAX_OWN_KEY_WORK - keys.length) {
+    throw new RangeError(
+      "Formatted text own-property work exceeds the allowed limit",
+    )
+  }
+  state.ownKeyCount += keys.length
+  return keys
+}
+
+const readPrototype = (value: object, label: string): object | null => {
+  try {
+    return Object.getPrototypeOf(value)
+  } catch {
+    return failUnsafeInspection(label)
+  }
+}
+
+const readOwnDescriptor = (
+  value: object,
+  key: PropertyKey,
+  label: string,
+): PropertyDescriptor => {
+  let descriptor: PropertyDescriptor | undefined
+  try {
+    descriptor = Object.getOwnPropertyDescriptor(value, key)
+  } catch {
+    return failUnsafeInspection(label)
+  }
+  if (!descriptor) {
+    return failUnsafeInspection(label)
+  }
+  return descriptor
+}
+
+const canonicalObjectKeys = (
+  keys: readonly (string | symbol)[],
+  label: string,
+): readonly string[] => {
+  const result: string[] = []
+  for (const key of keys) {
     if (typeof key === "symbol") {
       throw new TypeError(`${label} must not contain symbol properties`)
     }
-    const descriptor = Object.getOwnPropertyDescriptor(value, key)
-    if (!(descriptor && "value" in descriptor && descriptor.enumerable)) {
+    if (key.length > MAX_PROPERTY_NAME_CODE_UNITS) {
+      throw new TypeError(`${label} contains an invalid property name`)
+    }
+    result.push(key)
+  }
+  return result
+}
+
+const readDataProperties = (
+  value: unknown,
+  label: string,
+  state: SerializationState,
+): DataProperties => {
+  if (typeof value !== "object" || value === null) {
+    throw new TypeError(`${label} must be a plain data object`)
+  }
+
+  const keys = readOwnKeys(
+    value,
+    label,
+    TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes,
+    state,
+  )
+  if (
+    Array.isArray(value) ||
+    readPrototype(value, label) !== Object.prototype
+  ) {
+    throw new TypeError(`${label} must be a plain data object`)
+  }
+  const canonicalKeys = canonicalObjectKeys(keys, label)
+
+  const properties = new Map<string, unknown>()
+  for (const key of canonicalKeys) {
+    const descriptor = readOwnDescriptor(value, key, label)
+    if (!("value" in descriptor && descriptor.enumerable)) {
       throw new TypeError(
         `${label} properties must be enumerable data properties`,
       )
@@ -83,7 +190,7 @@ const assertExactProperties = (
   const allowedSet = new Set(allowed)
   for (const key of properties.keys()) {
     if (!allowedSet.has(key)) {
-      throw new TypeError(`${label} contains unsupported property ${key}`)
+      throw new TypeError(`${label} contains an unsupported property`)
     }
   }
   for (const key of required) {
@@ -97,38 +204,73 @@ const readDenseArray = (
   value: unknown,
   label: string,
   maxLength: number,
+  state: SerializationState,
 ): readonly unknown[] => {
+  if (typeof value !== "object" || value === null) {
+    throw new TypeError(`${label} must be a dense array`)
+  }
+
+  const keys = readOwnKeys(value, label, maxLength + 1, state)
   if (
     !Array.isArray(value) ||
-    Object.getPrototypeOf(value) !== Array.prototype
+    readPrototype(value, label) !== Array.prototype
   ) {
     throw new TypeError(`${label} must be a dense array`)
   }
-  if (value.length > maxLength) {
-    throw new RangeError(`${label} exceeds the allowed work limit`)
-  }
 
-  const result: unknown[] = []
-  for (const key of Reflect.ownKeys(value)) {
+  let hasLength = false
+  for (const key of keys) {
     if (typeof key === "symbol") {
       throw new TypeError(`${label} must not contain symbol properties`)
     }
     if (key === "length") {
+      hasLength = true
       continue
     }
-    if (!ARRAY_INDEX.test(key)) {
+    if (
+      key.length > MAX_ARRAY_INDEX_DIGITS ||
+      !ARRAY_INDEX.test(key) ||
+      Number(key) > MAX_ARRAY_INDEX
+    ) {
       throw new TypeError(`${label} must only contain dense array entries`)
     }
   }
+  if (!hasLength) {
+    throw new TypeError(`${label} must contain a canonical length property`)
+  }
 
-  for (let index = 0; index < value.length; index += 1) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
-    if (!(descriptor && "value" in descriptor && descriptor.enumerable)) {
+  const lengthDescriptor = readOwnDescriptor(value, "length", label)
+  if (
+    !("value" in lengthDescriptor) ||
+    lengthDescriptor.enumerable ||
+    typeof lengthDescriptor.value !== "number" ||
+    !Number.isSafeInteger(lengthDescriptor.value) ||
+    lengthDescriptor.value < 0
+  ) {
+    throw new TypeError(`${label} must contain a canonical length property`)
+  }
+  const length = lengthDescriptor.value
+  if (length > maxLength) {
+    throw new RangeError(`${label} exceeds the allowed work limit`)
+  }
+  if (keys.length !== length + 1) {
+    throw new TypeError(`${label} must only contain dense array entries`)
+  }
+
+  const result: unknown[] = []
+  for (let index = 0; index < length; index += 1) {
+    const key = String(index)
+    if (!keys.includes(key)) {
+      throw new TypeError(`${label} must be a dense array of data values`)
+    }
+
+    const descriptor = readOwnDescriptor(value, key, label)
+    if (!("value" in descriptor && descriptor.enumerable)) {
       throw new TypeError(`${label} must be a dense array of data values`)
     }
     result.push(descriptor.value)
   }
-  return result
+  return Object.freeze(result)
 }
 
 const requiredString = (
@@ -146,6 +288,7 @@ const requiredString = (
 const optionalContent = (
   properties: DataProperties,
   label: string,
+  state: SerializationState,
 ): readonly unknown[] => {
   if (!properties.has("content")) {
     return []
@@ -154,6 +297,7 @@ const optionalContent = (
     properties.get("content"),
     `${label} content`,
     TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes,
+    state,
   )
 }
 
@@ -172,9 +316,19 @@ const assertCanonicalSigned64BitId = (
 ): string => {
   if (
     typeof value !== "string" ||
-    !CANONICAL_POSITIVE_INTEGER.test(value) ||
-    BigInt(value) > MAX_SIGNED_64_BIT_INTEGER
+    value.length > MAX_SIGNED_64_BIT_INTEGER_DIGITS ||
+    !CANONICAL_POSITIVE_INTEGER.test(value)
   ) {
+    throw new TypeError(`${label} must be a canonical positive 64-bit ID`)
+  }
+
+  let parsed: bigint
+  try {
+    parsed = BigInt(value)
+  } catch {
+    throw new TypeError(`${label} must be a canonical positive 64-bit ID`)
+  }
+  if (parsed > MAX_SIGNED_64_BIT_INTEGER) {
     throw new TypeError(`${label} must be a canonical positive 64-bit ID`)
   }
   return value
@@ -240,6 +394,7 @@ const assertLocalizedTime = (
   if (
     typeof format !== "string" ||
     format.length === 0 ||
+    format.length > 3 ||
     !TELEGRAM_TIME_FORMAT.test(format)
   ) {
     throw new TypeError("Localized time format is invalid")
@@ -252,29 +407,37 @@ const assertLocalizedTime = (
   return { format, unix }
 }
 
-const serializeMark = (value: unknown, innerHtml: string): string => {
-  const properties = readDataProperties(value, "Telegram formatting mark")
+const parseMark = (value: unknown, state: SerializationState): ParsedMark => {
+  const properties = readDataProperties(
+    value,
+    "Telegram formatting mark",
+    state,
+  )
   const type = requiredString(properties, "type", "Telegram formatting mark")
 
   switch (type) {
     case "bold":
       assertExactProperties(properties, ["type"], ["type"], "Bold mark")
-      return `<b>${innerHtml}</b>`
+      return { closeTag: "</b>", kind: "other", openTag: "<b>" }
     case "italic":
       assertExactProperties(properties, ["type"], ["type"], "Italic mark")
-      return `<i>${innerHtml}</i>`
+      return { closeTag: "</i>", kind: "other", openTag: "<i>" }
     case "underline":
       assertExactProperties(properties, ["type"], ["type"], "Underline mark")
-      return `<u>${innerHtml}</u>`
+      return { closeTag: "</u>", kind: "other", openTag: "<u>" }
     case "strike":
       assertExactProperties(properties, ["type"], ["type"], "Strike mark")
-      return `<s>${innerHtml}</s>`
+      return { closeTag: "</s>", kind: "other", openTag: "<s>" }
     case "spoiler":
       assertExactProperties(properties, ["type"], ["type"], "Spoiler mark")
-      return `<tg-spoiler>${innerHtml}</tg-spoiler>`
+      return {
+        closeTag: "</tg-spoiler>",
+        kind: "other",
+        openTag: "<tg-spoiler>",
+      }
     case "code":
       assertExactProperties(properties, ["type"], ["type"], "Code mark")
-      return `<code>${innerHtml}</code>`
+      return { closeTag: "</code>", kind: "code", openTag: "<code>" }
     case "link": {
       assertExactProperties(
         properties,
@@ -285,10 +448,15 @@ const serializeMark = (value: unknown, innerHtml: string): string => {
       const attrs = readDataProperties(
         properties.get("attrs"),
         "Link mark attrs",
+        state,
       )
       assertExactProperties(attrs, ["href"], ["href"], "Link mark attrs")
       const href = assertSafeLinkTarget(attrs.get("href"))
-      return `<a href="${escapeHtmlAttribute(href)}">${innerHtml}</a>`
+      return {
+        closeTag: "</a>",
+        kind: "anchor",
+        openTag: `<a href="${escapeHtmlAttribute(href)}">`,
+      }
     }
     case "textMention": {
       assertExactProperties(
@@ -300,13 +468,18 @@ const serializeMark = (value: unknown, innerHtml: string): string => {
       const attrs = readDataProperties(
         properties.get("attrs"),
         "Text mention attrs",
+        state,
       )
       assertExactProperties(attrs, ["userId"], ["userId"], "Text mention attrs")
       const userId = assertCanonicalSigned64BitId(
         attrs.get("userId"),
         "Telegram user ID",
       )
-      return `<a href="tg://user?id=${userId}">${innerHtml}</a>`
+      return {
+        closeTag: "</a>",
+        kind: "anchor",
+        openTag: `<a href="tg://user?id=${userId}">`,
+      }
     }
     case "customEmoji": {
       assertExactProperties(
@@ -318,6 +491,7 @@ const serializeMark = (value: unknown, innerHtml: string): string => {
       const attrs = readDataProperties(
         properties.get("attrs"),
         "Custom emoji attrs",
+        state,
       )
       assertExactProperties(
         attrs,
@@ -329,7 +503,11 @@ const serializeMark = (value: unknown, innerHtml: string): string => {
         attrs.get("emojiId"),
         "Custom emoji ID",
       )
-      return `<tg-emoji emoji-id="${emojiId}">${innerHtml}</tg-emoji>`
+      return {
+        closeTag: "</tg-emoji>",
+        kind: "other",
+        openTag: `<tg-emoji emoji-id="${emojiId}">`,
+      }
     }
     case "localizedTime": {
       assertExactProperties(
@@ -341,15 +519,20 @@ const serializeMark = (value: unknown, innerHtml: string): string => {
       const attrs = readDataProperties(
         properties.get("attrs"),
         "Localized time attrs",
+        state,
       )
       const { format, unix } = assertLocalizedTime(
         attrs,
         "Localized time attrs",
       )
-      return `<tg-time unix="${unix}" format="${format}">${innerHtml}</tg-time>`
+      return {
+        closeTag: "</tg-time>",
+        kind: "other",
+        openTag: `<tg-time unix="${unix}" format="${format}">`,
+      }
     }
     default:
-      throw new TypeError(`Unsupported Telegram formatting mark: ${type}`)
+      throw new TypeError("Unsupported Telegram formatting mark")
   }
 }
 
@@ -372,9 +555,30 @@ const serializeTextNode = (
       properties.get("marks"),
       "Text node marks",
       MAX_MARKS_PER_TEXT_NODE,
+      state,
     )
-    for (let index = marks.length - 1; index >= 0; index -= 1) {
-      html = serializeMark(marks[index], html)
+    const parsedMarks = marks.map((mark) => parseMark(mark, state))
+    let anchorCount = 0
+    let hasCode = false
+    for (const mark of parsedMarks) {
+      if (mark.kind === "anchor") {
+        anchorCount += 1
+      } else if (mark.kind === "code") {
+        hasCode = true
+      }
+    }
+    if (anchorCount > 1) {
+      throw new TypeError("Anchor-producing Telegram marks cannot be nested")
+    }
+    if (hasCode && parsedMarks.length > 1) {
+      throw new TypeError(
+        "The code mark is not compatible with nested formatting",
+      )
+    }
+
+    for (let index = parsedMarks.length - 1; index >= 0; index -= 1) {
+      const mark = parsedMarks[index]
+      html = `${mark.openTag}${html}${mark.closeTag}`
     }
   }
 
@@ -394,6 +598,7 @@ const serializeCustomEmojiNode = (
   const attrs = readDataProperties(
     properties.get("attrs"),
     "Custom emoji node attrs",
+    state,
   )
   assertExactProperties(
     attrs,
@@ -426,6 +631,7 @@ const serializeLocalizedTimeNode = (
   const attrs = readDataProperties(
     properties.get("attrs"),
     "Localized time node attrs",
+    state,
   )
   assertExactProperties(
     attrs,
@@ -457,221 +663,193 @@ const serializeNode = (
   value: unknown,
   depth: number,
   state: SerializationState,
-  context: "block" | "document" | "inline",
+  context: "block" | "blockquote" | "code" | "document" | "inline",
 ): SerializedFragment => {
   if (depth > TELEGRAM_FORMATTED_TEXT_LIMITS.maxDepth) {
     throw new RangeError(
       "Formatted text nesting depth exceeds the allowed limit",
     )
   }
-  if (typeof value !== "object" || value === null) {
-    throw new TypeError("Formatted text node must be a plain object")
-  }
-  if (state.activeObjects.has(value)) {
-    throw new TypeError("Formatted text contains a circular value")
-  }
-
   state.nodeCount += 1
   if (state.nodeCount > TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes) {
     throw new RangeError("Formatted text node work exceeds the allowed limit")
   }
 
-  state.activeObjects.add(value)
-  try {
-    const properties = readDataProperties(value, "Formatted text node")
-    const type = requiredString(properties, "type", "Formatted text node")
+  const properties = readDataProperties(value, "Formatted text node", state)
+  const type = requiredString(properties, "type", "Formatted text node")
 
-    if (type === "doc") {
-      if (context !== "document") {
-        throw new TypeError("Document node is only allowed at the root")
-      }
-      assertExactProperties(
-        properties,
-        ["content", "type"],
-        ["type"],
-        "Document node",
-      )
-      const children = optionalContent(properties, "Document node").map(
-        (child) => serializeNode(child, depth + 1, state, "block"),
-      )
-      return {
-        html: children.map(({ html }) => html).join("\n"),
-        plainText: children.map(({ plainText }) => plainText).join("\n"),
-      }
+  if (context === "code") {
+    if (type !== "text") {
+      throw new TypeError("Code block content must contain text nodes")
     }
-
-    if (type === "paragraph") {
-      if (context !== "block") {
-        throw new TypeError("Paragraph node is only allowed in block content")
-      }
-      assertExactProperties(
-        properties,
-        ["content", "type"],
-        ["type"],
-        "Paragraph node",
-      )
-      const children = optionalContent(properties, "Paragraph node").map(
-        (child) => serializeNode(child, depth + 1, state, "inline"),
-      )
-      return {
-        html: children.map(({ html }) => html).join(""),
-        plainText: children.map(({ plainText }) => plainText).join(""),
-      }
-    }
-
-    if (type === "text") {
-      if (context !== "inline") {
-        throw new TypeError("Text node is only allowed in inline content")
-      }
-      return serializeTextNode(properties, state)
-    }
-
-    if (type === "hardBreak") {
-      if (context !== "inline") {
-        throw new TypeError("Hard break node is only allowed in inline content")
-      }
-      assertExactProperties(properties, ["type"], ["type"], "Hard break node")
-      return { html: "\n", plainText: "\n" }
-    }
-
-    if (type === "customEmoji") {
-      if (context !== "inline") {
-        throw new TypeError(
-          "Custom emoji node is only allowed in inline content",
-        )
-      }
-      return serializeCustomEmojiNode(properties, state)
-    }
-
-    if (type === "localizedTime") {
-      if (context !== "inline") {
-        throw new TypeError(
-          "Localized time node is only allowed in inline content",
-        )
-      }
-      return serializeLocalizedTimeNode(properties, state)
-    }
-
-    if (type === "codeBlock") {
-      if (context !== "block") {
-        throw new TypeError("Code block node is only allowed in block content")
-      }
-      assertExactProperties(
-        properties,
-        ["attrs", "content", "type"],
-        ["type"],
-        "Code block node",
-      )
-      let language: string | undefined
-      if (properties.has("attrs")) {
-        const attrs = readDataProperties(
-          properties.get("attrs"),
-          "Code block attrs",
-        )
-        assertExactProperties(attrs, ["language"], [], "Code block attrs")
-        if (attrs.has("language")) {
-          const candidate = requiredString(
-            attrs,
-            "language",
-            "Code block attrs",
-          )
-          if (!PREFORMATTED_LANGUAGE.test(candidate)) {
-            throw new TypeError("Preformatted language is invalid")
-          }
-          language = candidate
-        }
-      }
-      const content = optionalContent(properties, "Code block node")
-      let plainText = ""
-      for (const child of content) {
-        const childProperties = readDataProperties(
-          child,
-          "Code block text node",
-        )
-        assertExactProperties(
-          childProperties,
-          ["text", "type"],
-          ["text", "type"],
-          "Code block text node",
-        )
-        if (
-          requiredString(childProperties, "type", "Code block text node") !==
-          "text"
-        ) {
-          throw new TypeError("Code block content must contain text nodes")
-        }
-        const text = requiredString(
-          childProperties,
-          "text",
-          "Code block text node",
-        )
-        state.nodeCount += 1
-        if (state.nodeCount > TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes) {
-          throw new RangeError(
-            "Formatted text node work exceeds the allowed limit",
-          )
-        }
-        addTextWork(text, state)
-        plainText += text
-      }
-      const escaped = escapeHtmlText(plainText)
-      return {
-        html: language
-          ? `<pre><code class="language-${language}">${escaped}</code></pre>`
-          : `<pre>${escaped}</pre>`,
-        plainText,
-      }
-    }
-
-    if (type === "blockquote") {
-      if (context !== "block") {
-        throw new TypeError("Blockquote node is only allowed in block content")
-      }
-      assertExactProperties(
-        properties,
-        ["attrs", "content", "type"],
-        ["type"],
-        "Blockquote node",
-      )
-      let expandable = false
-      if (properties.has("attrs")) {
-        const attrs = readDataProperties(
-          properties.get("attrs"),
-          "Blockquote attrs",
-        )
-        assertExactProperties(attrs, ["expandable"], [], "Blockquote attrs")
-        if (attrs.has("expandable")) {
-          if (typeof attrs.get("expandable") !== "boolean") {
-            throw new TypeError("Blockquote expandable attr must be boolean")
-          }
-          expandable = attrs.get("expandable") === true
-        }
-      }
-      const children = optionalContent(properties, "Blockquote node").map(
-        (child) => serializeNode(child, depth + 1, state, "block"),
-      )
-      const html = children.map((child) => child.html).join("\n")
-      const plainText = children.map((child) => child.plainText).join("\n")
-      return {
-        html: expandable
-          ? `<blockquote expandable>${html}</blockquote>`
-          : `<blockquote>${html}</blockquote>`,
-        plainText,
-      }
-    }
-
-    throw new TypeError(`Unsupported formatted text node: ${type}`)
-  } finally {
-    state.activeObjects.delete(value)
+    assertExactProperties(
+      properties,
+      ["text", "type"],
+      ["text", "type"],
+      "Code block text node",
+    )
+    const text = requiredString(properties, "text", "Code block text node")
+    addTextWork(text, state)
+    return { html: escapeHtmlText(text), plainText: text }
   }
+
+  if (type === "doc") {
+    if (context !== "document") {
+      throw new TypeError("Document node is only allowed at the root")
+    }
+    assertExactProperties(
+      properties,
+      ["content", "type"],
+      ["type"],
+      "Document node",
+    )
+    const children = optionalContent(properties, "Document node", state).map(
+      (child) => serializeNode(child, depth + 1, state, "block"),
+    )
+    return {
+      html: children.map(({ html }) => html).join("\n"),
+      plainText: children.map(({ plainText }) => plainText).join("\n"),
+    }
+  }
+
+  if (type === "paragraph") {
+    if (context !== "block" && context !== "blockquote") {
+      throw new TypeError("Paragraph node is only allowed in block content")
+    }
+    assertExactProperties(
+      properties,
+      ["content", "type"],
+      ["type"],
+      "Paragraph node",
+    )
+    const children = optionalContent(properties, "Paragraph node", state).map(
+      (child) => serializeNode(child, depth + 1, state, "inline"),
+    )
+    return {
+      html: children.map(({ html }) => html).join(""),
+      plainText: children.map(({ plainText }) => plainText).join(""),
+    }
+  }
+
+  if (type === "text") {
+    if (context !== "inline") {
+      throw new TypeError("Text node is only allowed in inline content")
+    }
+    return serializeTextNode(properties, state)
+  }
+
+  if (type === "hardBreak") {
+    if (context !== "inline") {
+      throw new TypeError("Hard break node is only allowed in inline content")
+    }
+    assertExactProperties(properties, ["type"], ["type"], "Hard break node")
+    return { html: "\n", plainText: "\n" }
+  }
+
+  if (type === "customEmoji") {
+    if (context !== "inline") {
+      throw new TypeError("Custom emoji node is only allowed in inline content")
+    }
+    return serializeCustomEmojiNode(properties, state)
+  }
+
+  if (type === "localizedTime") {
+    if (context !== "inline") {
+      throw new TypeError(
+        "Localized time node is only allowed in inline content",
+      )
+    }
+    return serializeLocalizedTimeNode(properties, state)
+  }
+
+  if (type === "codeBlock") {
+    if (context !== "block" && context !== "blockquote") {
+      throw new TypeError("Code block node is only allowed in block content")
+    }
+    assertExactProperties(
+      properties,
+      ["attrs", "content", "type"],
+      ["type"],
+      "Code block node",
+    )
+    let language: string | undefined
+    if (properties.has("attrs")) {
+      const attrs = readDataProperties(
+        properties.get("attrs"),
+        "Code block attrs",
+        state,
+      )
+      assertExactProperties(attrs, ["language"], [], "Code block attrs")
+      if (attrs.has("language")) {
+        const candidate = requiredString(attrs, "language", "Code block attrs")
+        if (candidate.length > 32 || !PREFORMATTED_LANGUAGE.test(candidate)) {
+          throw new TypeError("Preformatted language is invalid")
+        }
+        language = candidate
+      }
+    }
+    const content = optionalContent(properties, "Code block node", state)
+    const children = content.map((child) =>
+      serializeNode(child, depth + 1, state, "code"),
+    )
+    const plainText = children.map((child) => child.plainText).join("")
+    const escaped = escapeHtmlText(plainText)
+    return {
+      html: language
+        ? `<pre><code class="language-${language}">${escaped}</code></pre>`
+        : `<pre>${escaped}</pre>`,
+      plainText,
+    }
+  }
+
+  if (type === "blockquote") {
+    if (context !== "block") {
+      throw new TypeError("Blockquote nesting is not allowed")
+    }
+    assertExactProperties(
+      properties,
+      ["attrs", "content", "type"],
+      ["type"],
+      "Blockquote node",
+    )
+    let expandable = false
+    if (properties.has("attrs")) {
+      const attrs = readDataProperties(
+        properties.get("attrs"),
+        "Blockquote attrs",
+        state,
+      )
+      assertExactProperties(attrs, ["expandable"], [], "Blockquote attrs")
+      if (attrs.has("expandable")) {
+        if (typeof attrs.get("expandable") !== "boolean") {
+          throw new TypeError("Blockquote expandable attr must be boolean")
+        }
+        expandable = attrs.get("expandable") === true
+      }
+    }
+    const children = optionalContent(properties, "Blockquote node", state).map(
+      (child) => serializeNode(child, depth + 1, state, "blockquote"),
+    )
+    const html = children.map((child) => child.html).join("\n")
+    const plainText = children.map((child) => child.plainText).join("\n")
+    return {
+      html: expandable
+        ? `<blockquote expandable>${html}</blockquote>`
+        : `<blockquote>${html}</blockquote>`,
+      plainText,
+    }
+  }
+
+  throw new TypeError("Unsupported formatted text node")
 }
 
 export const serializeFormattedText = (
   document: unknown,
 ): SerializedTelegramFormattedText => {
   const state: SerializationState = {
-    activeObjects: new WeakSet<object>(),
     nodeCount: 0,
+    ownKeyCount: 0,
+    seenObjects: new WeakSet<object>(),
     textCodeUnits: 0,
   }
   const serialized = serializeNode(document, 0, state, "document")
