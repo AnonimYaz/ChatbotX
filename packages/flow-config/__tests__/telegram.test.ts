@@ -46,6 +46,25 @@ describe("Telegram rich-formatting contracts", () => {
     }
   })
 
+  it("accepts optional pre and date_time fields", () => {
+    expect(
+      telegramMessageEntitySchema.safeParse({
+        type: "pre",
+        offset: 0,
+        length: 1,
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramMessageEntitySchema.safeParse({
+        type: "date_time",
+        offset: 0,
+        length: 1,
+        unixTime: 1_700_000_000,
+        dateTimeFormat: "yyyy-MM-dd",
+      }).success,
+    ).toBe(true)
+  })
+
   it("rejects specialized entities missing their required field", () => {
     const cases = [
       ["text_link", "url"],
@@ -120,6 +139,21 @@ describe("Telegram rich-formatting contracts", () => {
     ).toBe(false)
   })
 
+  it("rejects specialized fields on bold entities", () => {
+    for (const fields of [
+      { user: { id: 42, isBot: false, firstName: "User" } },
+      { customEmojiId: "emoji-1" },
+      { unixTime: 1_700_000_000 },
+    ]) {
+      expect(
+        telegramMessageEntitySchema.safeParse({
+          ...boldEntity,
+          ...fields,
+        }).success,
+      ).toBe(false)
+    }
+  })
+
   it("rejects language on non-pre entities", () => {
     expect(
       telegramMessageEntitySchema.safeParse({
@@ -150,8 +184,8 @@ describe("Telegram rich-formatting contracts", () => {
     }
   })
 
-  it("rejects zero and fractional entity lengths", () => {
-    for (const length of [0, 0.5]) {
+  it("rejects negative, zero, and fractional entity lengths", () => {
+    for (const length of [-1, 0, 0.5]) {
       expect(
         telegramMessageEntitySchema.safeParse({
           ...boldEntity,
@@ -166,6 +200,7 @@ describe("Telegram rich-formatting contracts", () => {
     expect(
       validateTelegramEntityRanges("A😀B", [
         { ...boldEntity, offset: 1, length: 2 },
+        { ...boldEntity, offset: 3, length: 1 },
       ]),
     ).toBe(true)
     expect(
