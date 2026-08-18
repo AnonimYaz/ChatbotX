@@ -355,6 +355,30 @@ describe("createMessageRequest Telegram options", () => {
   })
 
   test.each([
+    ["text", { text: fallbackText }],
+    [
+      "files",
+      {
+        files: [new File(["image"], "photo.png", { type: "image/png" })],
+      },
+    ],
+  ])("rejects %s manual messages mixed with flowId and Telegram options", (_label, manualContent) => {
+    expect(
+      createMessageRequest.safeParse({
+        ...manualContent,
+        flowId: "123",
+        telegram: { protectContent: true },
+      }).success,
+    ).toBe(false)
+  })
+
+  test("keeps plain flowId requests routed through the flow branch", () => {
+    expect(createMessageRequest.parse({ flowId: "123" })).toEqual({
+      flowId: "123",
+    })
+  })
+
+  test.each([
     ["unknown option keys", { unknownKey: true }],
     ["blank message effect IDs", { messageEffectId: "   " }],
     [

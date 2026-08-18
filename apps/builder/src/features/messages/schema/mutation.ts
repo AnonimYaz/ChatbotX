@@ -23,6 +23,11 @@ const createMessageMetadataShape = {
   telegram: manualTelegramMessageOptionsSchema.optional(),
 }
 
+const manualMessageMetadataShape = {
+  ...createMessageMetadataShape,
+  flowId: z.never().optional(),
+}
+
 export const createMessageRequest = z
   .union([
     z.object({
@@ -34,11 +39,11 @@ export const createMessageRequest = z
           }),
         )
         .min(1),
-      ...createMessageMetadataShape,
+      ...manualMessageMetadataShape,
     }),
     z.object({
       text: z.string().trim().min(1).max(1000),
-      ...createMessageMetadataShape,
+      ...manualMessageMetadataShape,
     }),
     z.object({
       files: z
@@ -48,7 +53,7 @@ export const createMessageRequest = z
           }),
         )
         .min(1),
-      ...createMessageMetadataShape,
+      ...manualMessageMetadataShape,
     }),
     // z.object({
     //   fileUrl: z.url(),

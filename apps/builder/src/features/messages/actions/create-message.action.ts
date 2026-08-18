@@ -85,7 +85,7 @@ export const createMessage = async (props: {
     contactInbox,
   } = props
 
-  if ("flowId" in parsedInput) {
+  if (parsedInput.flowId !== undefined) {
     await integrationQueue.add(IntegrationJobAction.sendFlow, {
       type: IntegrationJobAction.sendFlow,
       data: {
