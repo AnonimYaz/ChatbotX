@@ -161,6 +161,7 @@ export const convertButtonsToTemplate = (props: {
         buttonType: "url",
         url: appendCodeToMagicLink(button.beforeStep.url, buttonPayload),
         postback: buttonPayload,
+        ...(button.telegram === undefined ? {} : { telegram: button.telegram }),
       }
     }
 
@@ -169,6 +170,7 @@ export const convertButtonsToTemplate = (props: {
       buttonType: "postback",
       label: button.label,
       postback: buttonPayload,
+      ...(button.telegram === undefined ? {} : { telegram: button.telegram }),
     }
   })
 }
@@ -309,6 +311,7 @@ const convertCardsToTemplate = (props: {
     title: card.title,
     subtitle: "subtitle" in card ? card.subtitle : undefined,
     imageUrl: "image" in card ? card.image?.url : undefined,
+    ...(card.telegram === undefined ? {} : { telegram: card.telegram }),
     buttons:
       "buttons" in card
         ? convertButtonsToTemplate({
@@ -524,6 +527,10 @@ export async function sendFlowStep({
         nodeId: resolvedStep.nodeId,
         flowId,
         flowVersionId,
+        ...("telegram" in stepWithSignedBookingLinks &&
+        stepWithSignedBookingLinks.telegram !== undefined
+          ? { telegram: stepWithSignedBookingLinks.telegram }
+          : {}),
       }
 
     const canonicalQuickReplies =
