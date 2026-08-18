@@ -420,6 +420,27 @@ describe("serializeFormattedText", () => {
     expect(ordinaryReads).toBe(0)
   })
 
+  test("normalizes array inspection failure after ownKeys revokes the proxy", () => {
+    const target = [paragraphWith([textWith("revoked")])]
+    let revoke: () => void = () => undefined
+    const revocable = Proxy.revocable(target, {
+      ownKeys: (array) => {
+        const keys = Reflect.ownKeys(array)
+        revoke()
+        return keys
+      },
+    })
+    revoke = revocable.revoke
+
+    expect(() =>
+      serializeFormattedText({ type: "doc", content: revocable.proxy }),
+    ).toThrow(
+      new TypeError(
+        "Document node content could not be inspected as safe data",
+      ),
+    )
+  })
+
   test("rejects revoked proxies", () => {
     const revocable = Proxy.revocable(
       documentWith([paragraphWith([textWith("revoked")])]),
@@ -573,6 +594,36 @@ describe("serializeFormattedText", () => {
 
     expect(() => serializeFormattedText(document)).toThrow(
       BLOCKQUOTE_NESTING_ERROR_PATTERN,
+    )
+  })
+
+  test("accepts exactly the cumulative 4096-node boundary", () => {
+    const leafCount = TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes - 2
+    const document = documentWith([
+      paragraphWith(
+        Array.from({ length: leafCount }, () => ({ type: "hardBreak" })),
+      ),
+    ])
+
+    expect(serializeFormattedText(document)).toEqual({
+      html: "\n".repeat(leafCount),
+      plainText: "\n".repeat(leafCount),
+    })
+  })
+
+  test("rejects 4097 cumulative nodes split across locally valid arrays", () => {
+    const firstLeafCount = 2047
+    const secondLeafCount =
+      TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes - firstLeafCount - 2
+    const hardBreaks = (length: number) =>
+      Array.from({ length }, () => ({ type: "hardBreak" }))
+    const document = documentWith([
+      paragraphWith(hardBreaks(firstLeafCount)),
+      paragraphWith(hardBreaks(secondLeafCount)),
+    ])
+
+    expect(() => serializeFormattedText(document)).toThrow(
+      new RangeError("Formatted text node work exceeds the allowed limit"),
     )
   })
 

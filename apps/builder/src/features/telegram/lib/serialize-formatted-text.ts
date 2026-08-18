@@ -92,6 +92,14 @@ const failUnsafeInspection = (label: string): never => {
   throw new TypeError(`${label} could not be inspected as safe data`)
 }
 
+const readArrayBrand = (value: object, label: string): boolean => {
+  try {
+    return Array.isArray(value)
+  } catch {
+    return failUnsafeInspection(label)
+  }
+}
+
 const claimSourceObject = (value: object, state: SerializationState): void => {
   if (state.seenObjects.has(value)) {
     throw new TypeError(
@@ -186,7 +194,7 @@ const readDataProperties = (
     state,
   )
   if (
-    Array.isArray(value) ||
+    readArrayBrand(value, label) ||
     readPrototype(value, label) !== Object.prototype
   ) {
     throw new TypeError(`${label} must be a plain data object`)
@@ -230,38 +238,23 @@ const readDenseArray = (
   label: string,
   maxLength: number,
   state: SerializationState,
+  remainingLengthAllowance = maxLength,
+  allowanceErrorMessage = `${label} exceeds the allowed work limit`,
 ): readonly unknown[] => {
   if (typeof value !== "object" || value === null) {
     throw new TypeError(`${label} must be a dense array`)
   }
 
   const keys = readOwnKeys(value, label, maxLength + 1, state)
-  if (
-    !Array.isArray(value) ||
-    readPrototype(value, label) !== Array.prototype
-  ) {
+  if (!readArrayBrand(value, label)) {
     throw new TypeError(`${label} must be a dense array`)
   }
 
-  let hasLength = false
-  for (const key of keys) {
-    if (typeof key === "symbol") {
-      throw new TypeError(`${label} must not contain symbol properties`)
-    }
-    if (key === "length") {
-      hasLength = true
-      continue
-    }
-    if (
-      key.length > MAX_ARRAY_INDEX_DIGITS ||
-      !ARRAY_INDEX.test(key) ||
-      Number(key) > MAX_ARRAY_INDEX
-    ) {
-      throw new TypeError(`${label} must only contain dense array entries`)
-    }
+  if (keys.length > remainingLengthAllowance + 1) {
+    throw new RangeError(allowanceErrorMessage)
   }
-  if (!hasLength) {
-    throw new TypeError(`${label} must contain a canonical length property`)
+  if (readPrototype(value, label) !== Array.prototype) {
+    throw new TypeError(`${label} must be a dense array`)
   }
 
   const lengthDescriptor = readOwnDescriptor(value, "length", label)
@@ -278,22 +271,38 @@ const readDenseArray = (
   if (length > maxLength) {
     throw new RangeError(`${label} exceeds the allowed work limit`)
   }
+  if (length > remainingLengthAllowance) {
+    throw new RangeError(allowanceErrorMessage)
+  }
   if (keys.length !== length + 1) {
     throw new TypeError(`${label} must only contain dense array entries`)
   }
 
-  const result: unknown[] = []
-  for (let index = 0; index < length; index += 1) {
-    const key = String(index)
-    if (!keys.includes(key)) {
-      throw new TypeError(`${label} must be a dense array of data values`)
+  const result = new Array<unknown>(length)
+  for (const key of keys) {
+    if (typeof key === "symbol") {
+      throw new TypeError(`${label} must not contain symbol properties`)
+    }
+    if (key === "length") {
+      continue
+    }
+    if (
+      key.length > MAX_ARRAY_INDEX_DIGITS ||
+      !ARRAY_INDEX.test(key) ||
+      Number(key) > MAX_ARRAY_INDEX
+    ) {
+      throw new TypeError(`${label} must only contain dense array entries`)
     }
 
+    const index = Number(key)
+    if (index >= length) {
+      throw new TypeError(`${label} must be a dense array of data values`)
+    }
     const descriptor = readOwnDescriptor(value, key, label)
     if (!("value" in descriptor && descriptor.enumerable)) {
       throw new TypeError(`${label} must be a dense array of data values`)
     }
-    result.push(descriptor.value)
+    result[index] = descriptor.value
   }
   return Object.freeze(result)
 }
@@ -323,6 +332,10 @@ const optionalContent = (
     `${label} content`,
     TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes,
     state,
+    TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes -
+      state.nodeCount -
+      state.pendingNodeCount,
+    "Formatted text node work exceeds the allowed limit",
   )
 }
 
