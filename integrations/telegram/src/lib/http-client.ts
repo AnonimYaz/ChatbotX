@@ -1,5 +1,13 @@
 import ky, { isHTTPError, type KyInstance } from "ky"
-import { parseOriginError, TelegramAPIException } from "../exception"
+import {
+  parseOriginError,
+  sanitizeTelegramOriginError,
+  TelegramAPIException,
+} from "../exception"
+import {
+  getTelegramRequestMetadata,
+  redactTelegramBotTokens,
+} from "./error-sanitizer"
 import { logger } from "./logger"
 
 type GetOptions = {
@@ -27,12 +35,17 @@ class TelegramHttpClient {
         beforeError: [
           ({ error, request }) => {
             if (isHTTPError(error)) {
+              const requestMetadata = getTelegramRequestMetadata(request)
+              const statusText = redactTelegramBotTokens(
+                error.response.statusText,
+              )
               logger.error(
                 {
-                  url: request.url,
-                  method: request.method,
+                  status: error.response.status,
+                  statusText,
+                  ...requestMetadata,
                 },
-                `HTTP ${error.response.status}: ${error.response.statusText}`,
+                `HTTP ${error.response.status}: ${statusText}`,
               )
             }
             return error
@@ -44,6 +57,7 @@ class TelegramHttpClient {
 
   private toException(error: unknown): TelegramAPIException {
     const sdkException = parseOriginError(error)
+    const safeOriginError = sanitizeTelegramOriginError(error)
 
     return new TelegramAPIException(
       sdkException.message ?? "Telegram API call failed",
@@ -51,7 +65,7 @@ class TelegramHttpClient {
       sdkException.code,
       sdkException.subCode,
       sdkException.type,
-      error,
+      safeOriginError,
     )
   }
 
