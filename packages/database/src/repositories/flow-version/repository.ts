@@ -262,15 +262,13 @@ export const parseFlowNodesText = (nodesText: string): ParsedFlowNodesText => ({
   nodes: parseFlowNodesTextForExecution(nodesText).nodes,
 })
 
-const flowVersionColumns = getTableColumns(flowVersionModel)
-const { nodes: flowVersionNodesColumn, ...flowVersionColumnsWithoutNodes } =
-  flowVersionColumns
-
 const findFlowVersionRowForExecution = async (props: {
   client: DatabaseClient
   flowVersionId: string
   workspaceId: string
 }) => {
+  const { nodes: flowVersionNodesColumn, ...flowVersionColumnsWithoutNodes } =
+    getTableColumns(flowVersionModel)
   const [row] = await props.client
     .select({
       ...flowVersionColumnsWithoutNodes,
