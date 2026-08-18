@@ -659,6 +659,150 @@ describe("receiveMessage", () => {
     expect(result.message?.attachments).toHaveLength(2)
   })
 
+  test("counts completed downloads when uploads fail and stops at the aggregate limit", async () => {
+    let uploadAttempts = 0
+    const putObject = () => {
+      uploadAttempts += 1
+      throw new Error("storage unavailable")
+    }
+    const attachmentCtx = {
+      auth: { secretText: "telegram-token" },
+      storagePrefix: "telegram/incoming",
+      uploader: { putObject },
+    } as never
+    mocks.getTelegramFileUrl.mockImplementation(
+      (_auth, fileId: string) => `https://telegram-files.example/${fileId}`,
+    )
+    const tenMiB = new Uint8Array(10 * 1024 * 1024)
+    const fetchMock = vi.fn(
+      () =>
+        new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(tenMiB)
+              controller.close()
+            },
+          }),
+          { headers: { "Content-Length": String(tenMiB.byteLength) } },
+        ),
+    )
+    vi.stubGlobal("fetch", fetchMock)
+
+    const fileIds = Array.from({ length: 10 }, (_, index) => `file-${index}`)
+    const result = await receiveAttachmentMessage(attachmentCtx, {
+      rich_message: {
+        blocks: [{ type: "divider" }],
+        media: fileIds.map((fileId) => ({
+          id: fileId,
+          media: { type: "photo", media: fileId },
+        })),
+      },
+    })
+
+    expect(
+      mocks.getTelegramFileUrl.mock.calls.map(([, fileId]) => fileId),
+    ).toEqual(fileIds.slice(0, 5))
+    expect(fetchMock).toHaveBeenCalledTimes(5)
+    expect(uploadAttempts).toBe(5)
+    expect(result.message?.attachments).toEqual([])
+  })
+
+  test("cancels a non-2xx response body once and continues to the next source", async () => {
+    const cancel = vi.fn()
+    const putObject = vi.fn()
+    const attachmentCtx = {
+      auth: { secretText: "telegram-token" },
+      storagePrefix: "telegram/incoming",
+      uploader: { putObject },
+    } as never
+    mocks.getTelegramFileUrl.mockImplementation(
+      (_auth, fileId: string) => `https://telegram-files.example/${fileId}`,
+    )
+    const fetchMock = vi.fn((url: string) => {
+      if (url.endsWith("unavailable")) {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(Uint8Array.of(9))
+            },
+            cancel,
+          }),
+          { status: 503 },
+        )
+      }
+      return new Response(Uint8Array.from([1, 2, 3]))
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = await receiveAttachmentMessage(attachmentCtx, {
+      rich_message: {
+        blocks: [{ type: "divider" }],
+        media: ["unavailable", "available"].map((fileId) => ({
+          id: fileId,
+          media: { type: "photo", media: fileId },
+        })),
+      },
+    })
+
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(putObject).toHaveBeenCalledTimes(1)
+    expect(result.message?.attachments).toEqual([
+      expect.objectContaining({ mimeType: "image/jpeg", size: 3 }),
+    ])
+  })
+
+  test("swallows non-2xx body cancellation failure and continues without leaking an upload", async () => {
+    const cancellationError = new Error("cancel failed")
+    const cancel = vi.fn().mockRejectedValue(cancellationError)
+    const putObject = vi.fn()
+    const attachmentCtx = {
+      auth: { secretText: "telegram-token" },
+      storagePrefix: "telegram/incoming",
+      uploader: { putObject },
+    } as never
+    mocks.getTelegramFileUrl.mockImplementation(
+      (_auth, fileId: string) => `https://telegram-files.example/${fileId}`,
+    )
+    const fetchMock = vi.fn((url: string) => {
+      if (url.endsWith("denied")) {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(Uint8Array.of(9))
+            },
+            cancel,
+          }),
+          { status: 403 },
+        )
+      }
+      return new Response(Uint8Array.from([4, 5]))
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = await receiveAttachmentMessage(attachmentCtx, {
+      rich_message: {
+        blocks: [{ type: "divider" }],
+        media: ["denied", "available"].map((fileId) => ({
+          id: fileId,
+          media: { type: "photo", media: fileId },
+        })),
+      },
+    })
+
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(putObject).toHaveBeenCalledTimes(1)
+    expect(putObject).toHaveBeenCalledWith(
+      expect.stringMatching(telegramIncomingPathPattern),
+      Buffer.from([4, 5]),
+      { ACL: "public-read", ContentType: "image/jpeg" },
+    )
+    expect(result.message?.attachments).toEqual([
+      expect.objectContaining({ mimeType: "image/jpeg", size: 2 }),
+    ])
+  })
+
   test("streams and uploads complete small attachment bodies", async () => {
     const putObject = vi.fn()
     const attachmentCtx = {

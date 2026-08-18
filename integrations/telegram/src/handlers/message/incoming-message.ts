@@ -335,10 +335,10 @@ const getMessageAttachments = async (
     }
   }
 
-  let bufferedBytes = 0
+  let downloadedBytes = 0
   for (const source of uniqueSources) {
     const remainingAggregateBytes =
-      TELEGRAM_MAX_INCOMING_ATTACHMENT_BYTES - bufferedBytes
+      TELEGRAM_MAX_INCOMING_ATTACHMENT_BYTES - downloadedBytes
     if (remainingAggregateBytes <= 0) {
       break
     }
@@ -348,9 +348,9 @@ const getMessageAttachments = async (
       source.mimeType,
       remainingAggregateBytes,
     )
+    downloadedBytes += result.consumedBytes
     if (result.attachment) {
       attachments.push(result.attachment)
-      bufferedBytes += result.attachment.size
     }
     if (result.aggregateLimitExceeded) {
       break
@@ -509,16 +509,34 @@ const downloadAndUploadFile = async (
 ): Promise<{
   attachment: IncomingAttachment | null
   aggregateLimitExceeded: boolean
+  consumedBytes: number
 }> => {
+  let consumedBytes = 0
   try {
     const fileUrl = await getTelegramFileUrl(ctx.auth, fileId)
     if (!fileUrl) {
-      return { attachment: null, aggregateLimitExceeded: false }
+      return {
+        attachment: null,
+        aggregateLimitExceeded: false,
+        consumedBytes,
+      }
     }
 
     const response = await fetch(fileUrl)
-    if (!(response.ok && response.body)) {
-      return { attachment: null, aggregateLimitExceeded: false }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined)
+      return {
+        attachment: null,
+        aggregateLimitExceeded: false,
+        consumedBytes,
+      }
+    }
+    if (!response.body) {
+      return {
+        attachment: null,
+        aggregateLimitExceeded: false,
+        consumedBytes,
+      }
     }
 
     const maximumBytes = Math.min(
@@ -541,6 +559,7 @@ const downloadAndUploadFile = async (
         aggregateLimitExceeded:
           remainingAggregateBytes < TELEGRAM_MAX_INCOMING_FILE_BYTES &&
           contentLength > remainingAggregateBytes,
+        consumedBytes,
       }
     }
 
@@ -553,16 +572,19 @@ const downloadAndUploadFile = async (
         break
       }
       if (byteLength + value.byteLength > maximumBytes) {
+        consumedBytes = byteLength + value.byteLength
         await reader.cancel().catch(() => undefined)
         return {
           attachment: null,
           aggregateLimitExceeded:
             remainingAggregateBytes < TELEGRAM_MAX_INCOMING_FILE_BYTES &&
             byteLength + value.byteLength > remainingAggregateBytes,
+          consumedBytes,
         }
       }
       chunks.push(value)
       byteLength += value.byteLength
+      consumedBytes = byteLength
     }
 
     const bytes = Buffer.concat(chunks, byteLength)
@@ -582,10 +604,15 @@ const downloadAndUploadFile = async (
         size: byteLength,
       },
       aggregateLimitExceeded: false,
+      consumedBytes,
     }
   } catch {
     logger.error("downloadAndUploadFile error")
-    return { attachment: null, aggregateLimitExceeded: false }
+    return {
+      attachment: null,
+      aggregateLimitExceeded: false,
+      consumedBytes,
+    }
   }
 }
 
