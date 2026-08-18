@@ -135,7 +135,7 @@ describe("Telegram rich flow steps", () => {
         },
       } as never),
     )
-    const [carousel] = Array.from(
+    const [carousel, textOnlyCarousel] = Array.from(
       convertFlowStepCarousel({
         data: {
           ...baseData,
@@ -151,13 +151,27 @@ describe("Telegram rich flow steps", () => {
                 image: { url: "https://example.com/card.jpg" },
                 buttons: noButtons,
               },
+              {
+                id: "card-2",
+                stepType: "sendCard",
+                title: "Legacy text card",
+                buttons: noButtons,
+              },
             ],
           },
         },
       } as never),
     )
 
-    expect({ text, image, video, audio, file, carousel }).toEqual({
+    expect({
+      text,
+      image,
+      video,
+      audio,
+      file,
+      carousel,
+      textOnlyCarousel,
+    }).toEqual({
       text: { chat_id: "42", text: "Legacy text" },
       image: { chat_id: "42", photo: "https://example.com/photo.jpg" },
       video: {
@@ -174,7 +188,108 @@ describe("Telegram rich flow steps", () => {
         parse_mode: "HTML",
         reply_markup: undefined,
       },
+      textOnlyCarousel: {
+        chat_id: "42",
+        text: "Legacy text card",
+        parse_mode: "HTML",
+        reply_markup: undefined,
+      },
     })
+  })
+
+  test.each([
+    ["Rich Message", { richMessage: { html: 42 } }],
+    ["HTML", { html: ["<b>Wrong type</b>"] }],
+    ["entities", { entities: [{ type: "bold", offset: 0, length: "6" }] }],
+    [
+      "delivery controls",
+      {
+        disableNotification: "yes",
+        protectContent: 1,
+        messageEffectId: false,
+      },
+    ],
+  ])("falls back to the exact legacy flow payload for malformed %s metadata", async (_field, telegram) => {
+    const result = await sendStep({
+      id: "malformed-options",
+      stepType: "sendText",
+      text: "Legacy flow fallback",
+      buttons: [],
+      telegram,
+    })
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Legacy flow fallback",
+    })
+    expect(mocks.sendTelegramRichMessageDraft).not.toHaveBeenCalled()
+    expect(mocks.sendTelegramRichMessage).not.toHaveBeenCalled()
+    expect(result).toEqual({ messageIds: ["201"] })
+  })
+
+  test("drops malformed flow-button appearance without changing its legacy action payload", async () => {
+    await sendStep({
+      id: "malformed-button",
+      stepType: "sendText",
+      text: "Legacy button",
+      buttons: [
+        {
+          id: "continue",
+          label: "Continue",
+          buttonType: null,
+          beforeStep: null,
+          steps: [],
+          telegram: {
+            iconCustomEmojiId: 42,
+            style: "sparkly",
+          },
+        },
+      ],
+    })
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Legacy button",
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: "Continue",
+              callback_data: "flow-1::continue",
+            },
+          ],
+        ],
+      },
+    })
+  })
+
+  test("does not yield or call Telegram for a quick reply without an authoritative source id", async () => {
+    const result = await sendFlowStep({
+      ctx: { auth },
+      data: {
+        contact: { id: "contact-without-source-id" },
+        flowId: "flow-1",
+        flowVersionId: "flow-version-1",
+        step: {
+          id: "quick-reply-without-source-id",
+          stepType: "sendQuickReply",
+          message: "Choose",
+          buttons: [
+            {
+              id: "continue",
+              label: "Continue",
+              buttonType: null,
+              beforeStep: null,
+              steps: [],
+            },
+          ],
+        },
+      },
+    } as never)
+
+    expect(mocks.sendTelegramMessage).not.toHaveBeenCalled()
+    expect(result).toEqual({ messageIds: [] })
   })
 
   test("uses already-resolved HTML exactly and preserves inline button actions and appearance", async () => {
@@ -571,6 +686,13 @@ describe("Telegram rich flow steps", () => {
         blocks: [{ type: "paragraph", text: "Final blocks" }],
       },
     })
+    const lastDraftCallOrder =
+      mocks.sendTelegramRichMessageDraft.mock.invocationCallOrder.at(-1) ??
+      Number.POSITIVE_INFINITY
+    const finalCallOrder =
+      mocks.sendTelegramRichMessage.mock.invocationCallOrder[0] ??
+      Number.NEGATIVE_INFINITY
+    expect(lastDraftCallOrder).toBeLessThan(finalCallOrder)
     expect(result).toEqual({ messageIds: ["207"] })
   })
 

@@ -68,13 +68,22 @@ export function* convertFlowStepCarousel(
         includeReplyMarkup: true,
       }) as TelegramSendPhotoRequest
     } else if (text || options?.html !== undefined) {
-      yield buildTelegramTextPayload({
-        chatId,
-        text,
-        options,
-        replyMarkup,
-        includeReplyMarkup: true,
-      }) as TelegramSendMessageRequest
+      yield (
+        options
+          ? buildTelegramTextPayload({
+              chatId,
+              text,
+              options,
+              replyMarkup,
+              includeReplyMarkup: true,
+            })
+          : {
+              chat_id: chatId,
+              text,
+              parse_mode: "HTML",
+              reply_markup: replyMarkup,
+            }
+      ) as TelegramSendMessageRequest
     }
   }
 }

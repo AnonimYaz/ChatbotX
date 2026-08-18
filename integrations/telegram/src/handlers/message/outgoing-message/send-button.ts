@@ -2,6 +2,7 @@ import {
   type ButtonStepProps,
   buttonTypes,
   encodeButtonPayload,
+  telegramButtonAppearanceSchema,
 } from "@chatbotx.io/flow-config"
 import type { MessageButtonTemplate } from "@chatbotx.io/sdk"
 import { chunk } from "remeda"
@@ -15,13 +16,6 @@ type TelegramButtonAppearance = {
   style?: TelegramInlineKeyboardButton["style"]
 }
 
-type TelegramButtonCarrier = {
-  telegram?: {
-    iconCustomEmojiId?: string
-    style?: TelegramInlineKeyboardButton["style"]
-  }
-}
-
 export type TelegramReplyKeyboardMarkup = {
   keyboard: Array<Array<{ text: string } & TelegramButtonAppearance>>
   one_time_keyboard: true
@@ -29,12 +23,20 @@ export type TelegramReplyKeyboardMarkup = {
 }
 
 const getButtonAppearance = (button: unknown): TelegramButtonAppearance => {
-  const telegram = (button as TelegramButtonCarrier).telegram
+  const appearance = telegramButtonAppearanceSchema.safeParse(
+    typeof button === "object" && button !== null && "telegram" in button
+      ? button.telegram
+      : undefined,
+  )
+  if (!appearance.success) {
+    return {}
+  }
+
   return {
-    ...(telegram?.iconCustomEmojiId
-      ? { icon_custom_emoji_id: telegram.iconCustomEmojiId }
+    ...(appearance.data.iconCustomEmojiId
+      ? { icon_custom_emoji_id: appearance.data.iconCustomEmojiId }
       : {}),
-    ...(telegram?.style ? { style: telegram.style } : {}),
+    ...(appearance.data.style ? { style: appearance.data.style } : {}),
   }
 }
 

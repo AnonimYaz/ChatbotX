@@ -161,6 +161,67 @@ describe("Telegram rich outgoing manual messages", () => {
   })
 
   test.each([
+    ["Rich Message", { richMessage: { html: 42 } }],
+    ["HTML", { html: { value: "<b>Wrong type</b>" } }],
+    ["entities", { entities: [{ type: "bold", offset: "0", length: 6 }] }],
+    [
+      "delivery controls",
+      {
+        disableNotification: "yes",
+        protectContent: 1,
+        messageEffectId: false,
+      },
+    ],
+  ])("falls back to the exact legacy plain payload for malformed %s metadata", async (_field, telegram) => {
+    const result = await sendManualMessage({
+      text: "Legacy fallback",
+      contentAttributes: { telegram },
+    })
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Legacy fallback",
+      reply_markup: undefined,
+    })
+    expect(mocks.sendTelegramRichMessageDraft).not.toHaveBeenCalled()
+    expect(mocks.sendTelegramRichMessage).not.toHaveBeenCalled()
+    expect(result).toEqual({ messageIds: ["101"] })
+  })
+
+  test("drops malformed canonical button appearance without changing its legacy action payload", async () => {
+    await sendManualMessage({
+      quickReplies: [
+        {
+          id: "quick-postback",
+          label: "Continue",
+          buttonType: "postback",
+          postback: "flow-1::continue",
+          telegram: {
+            iconCustomEmojiId: 42,
+            style: "sparkly",
+          },
+        },
+      ],
+    })
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Hello",
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: "Continue",
+              callback_data: "flow-1::continue",
+            },
+          ],
+        ],
+      },
+    })
+  })
+
+  test.each([
     undefined,
     "inbox" as const,
   ])("serializes persisted HTML and delivery controls for channel sends (sendFrom=%s)", async (sendFrom) => {
@@ -420,6 +481,13 @@ describe("Telegram rich outgoing manual messages", () => {
         ],
       },
     })
+    const lastDraftCallOrder =
+      mocks.sendTelegramRichMessageDraft.mock.invocationCallOrder.at(-1) ??
+      Number.POSITIVE_INFINITY
+    const finalCallOrder =
+      mocks.sendTelegramRichMessage.mock.invocationCallOrder[0] ??
+      Number.NEGATIVE_INFINITY
+    expect(lastDraftCallOrder).toBeLessThan(finalCallOrder)
     expect(mocks.sendTelegramMessage).not.toHaveBeenCalled()
     expect(result).toEqual({ messageIds: ["107"] })
   })

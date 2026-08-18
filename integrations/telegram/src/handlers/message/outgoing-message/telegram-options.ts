@@ -1,6 +1,17 @@
+import {
+  type TelegramMessageOptions,
+  telegramMessageOptionsSchema,
+} from "@chatbotx.io/flow-config"
+import { z } from "zod"
 import { TelegramAPIException } from "../../../exception"
 
 type UnknownRecord = Record<string, unknown>
+
+// Reuse the shared strict field schemas while preserving the existing
+// PAYLOAD_INVALID path for structurally valid, conflicting representations.
+const telegramOutgoingOptionsSchema = z.strictObject(
+  telegramMessageOptionsSchema.shape,
+)
 
 export type TelegramMediaKind =
   | "animation"
@@ -9,22 +20,7 @@ export type TelegramMediaKind =
   | "photo"
   | "video"
 
-export type TelegramOutgoingOptions = {
-  caption?: UnknownRecord
-  disableNotification?: boolean
-  draftSequence?: {
-    draftId?: number
-    intervalMs?: number
-    updates?: readonly UnknownRecord[]
-  }
-  entities?: readonly UnknownRecord[]
-  html?: string
-  keyboardMode?: "inline" | "reply"
-  linkPreviewOptions?: UnknownRecord
-  messageEffectId?: string
-  protectContent?: boolean
-  richMessage?: UnknownRecord
-}
+export type TelegramOutgoingOptions = TelegramMessageOptions
 
 type ReplyMarkup = UnknownRecord | undefined
 
@@ -107,7 +103,8 @@ export const getTelegramOptions = (
   if (!(isRecord(carrier) && isRecord(carrier.telegram))) {
     return
   }
-  return carrier.telegram as TelegramOutgoingOptions
+  const options = telegramOutgoingOptionsSchema.safeParse(carrier.telegram)
+  return options.success ? options.data : undefined
 }
 
 const validateEntities = (
