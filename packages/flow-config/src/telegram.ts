@@ -511,26 +511,102 @@ export const TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH = 16
 export const TELEGRAM_RICH_MESSAGE_MAX_TABLE_COLUMNS = 20
 export const TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS = 32_768
 
-const telegramRichTextFormattingTypes = [
+const telegramRichTextTypes = [
   "bold",
   "italic",
   "underline",
   "strikethrough",
   "spoiler",
+  "date_time",
+  "text_mention",
+  "subscript",
+  "superscript",
+  "marked",
+  "code",
+  "custom_emoji",
+  "mathematical_expression",
+  "url",
+  "email_address",
+  "phone_number",
+  "bank_card_number",
+  "mention",
+  "hashtag",
+  "cashtag",
+  "bot_command",
+  "anchor",
+  "anchor_link",
+  "reference",
+  "reference_link",
 ] as const
 
-type TelegramRichTextFormattingType =
-  (typeof telegramRichTextFormattingTypes)[number]
-
-type TelegramRichTextFormattingWrapper = {
-  type: TelegramRichTextFormattingType
-  text: TelegramRichText
+type TelegramRawUser = {
+  id: number
+  is_bot: boolean
+  first_name: string
+  last_name?: string
+  username?: string
+  language_code?: string
+  is_premium?: boolean
+  added_to_attachment_menu?: boolean
+  can_join_groups?: boolean
+  can_read_all_group_messages?: boolean
+  supports_guest_queries?: boolean
+  supports_inline_queries?: boolean
+  can_connect_to_business?: boolean
+  has_main_web_app?: boolean
+  has_topics_enabled?: boolean
+  allows_users_to_create_topics?: boolean
+  can_manage_bots?: boolean
+  supports_join_request_queries?: boolean
 }
+
+interface TelegramRichTextWithText<Type extends string> {
+  text: TelegramRichText
+  type: Type
+}
+
+type TelegramRichTextObject =
+  | TelegramRichTextWithText<"bold">
+  | TelegramRichTextWithText<"italic">
+  | TelegramRichTextWithText<"underline">
+  | TelegramRichTextWithText<"strikethrough">
+  | TelegramRichTextWithText<"spoiler">
+  | (TelegramRichTextWithText<"date_time"> & {
+      unix_time: number
+      date_time_format: string
+    })
+  | (TelegramRichTextWithText<"text_mention"> & { user: TelegramRawUser })
+  | TelegramRichTextWithText<"subscript">
+  | TelegramRichTextWithText<"superscript">
+  | TelegramRichTextWithText<"marked">
+  | TelegramRichTextWithText<"code">
+  | {
+      type: "custom_emoji"
+      custom_emoji_id: string
+      alternative_text: string
+    }
+  | { type: "mathematical_expression"; expression: string }
+  | (TelegramRichTextWithText<"url"> & { url: string })
+  | (TelegramRichTextWithText<"email_address"> & { email_address: string })
+  | (TelegramRichTextWithText<"phone_number"> & { phone_number: string })
+  | (TelegramRichTextWithText<"bank_card_number"> & {
+      bank_card_number: string
+    })
+  | (TelegramRichTextWithText<"mention"> & { username: string })
+  | (TelegramRichTextWithText<"hashtag"> & { hashtag: string })
+  | (TelegramRichTextWithText<"cashtag"> & { cashtag: string })
+  | (TelegramRichTextWithText<"bot_command"> & { bot_command: string })
+  | { type: "anchor"; name: string }
+  | (TelegramRichTextWithText<"anchor_link"> & { anchor_name: string })
+  | (TelegramRichTextWithText<"reference"> & { name: string })
+  | (TelegramRichTextWithText<"reference_link"> & {
+      reference_name: string
+    })
 
 export type TelegramRichText =
   | string
   | [TelegramRichText, ...TelegramRichText[]]
-  | TelegramRichTextFormattingWrapper
+  | TelegramRichTextObject
 
 export const telegramRichBlockTypes = z.enum([
   "paragraph",
@@ -618,7 +694,7 @@ const addUnicodeCodePointsUpToLimit = (
 
 type TelegramRichTextCanonicalDestination =
   | { array: TelegramRichText[]; index: number }
-  | { wrapper: TelegramRichTextFormattingWrapper }
+  | { key: string; object: Record<string, unknown> }
 
 type TelegramRichTextCanonicalizationEntry = {
   depth: number
@@ -631,12 +707,192 @@ type TelegramRichTextCanonicalizationResult =
   | { value: TelegramRichText }
   | { violation: TelegramJsonViolation }
 
-const telegramRichTextFormattingTypeNames = new Set<string>(
-  telegramRichTextFormattingTypes,
-)
-
 const richTextStructureMessage =
-  "RichText must contain only strings, non-empty arrays, or formatting wrappers"
+  "RichText must contain only strings, non-empty arrays, or official RichText objects"
+
+type TelegramRichTextFieldKind =
+  | "dateTimeFormat"
+  | "integer"
+  | "rawUser"
+  | "richText"
+  | "string"
+
+type TelegramRichTextDescriptor = readonly (readonly [
+  string,
+  TelegramRichTextFieldKind,
+])[]
+
+const telegramRichTextDescriptors: Record<
+  (typeof telegramRichTextTypes)[number],
+  TelegramRichTextDescriptor
+> = {
+  bold: [["text", "richText"]],
+  italic: [["text", "richText"]],
+  underline: [["text", "richText"]],
+  strikethrough: [["text", "richText"]],
+  spoiler: [["text", "richText"]],
+  date_time: [
+    ["text", "richText"],
+    ["unix_time", "integer"],
+    ["date_time_format", "dateTimeFormat"],
+  ],
+  text_mention: [
+    ["text", "richText"],
+    ["user", "rawUser"],
+  ],
+  subscript: [["text", "richText"]],
+  superscript: [["text", "richText"]],
+  marked: [["text", "richText"]],
+  code: [["text", "richText"]],
+  custom_emoji: [
+    ["custom_emoji_id", "string"],
+    ["alternative_text", "string"],
+  ],
+  mathematical_expression: [["expression", "string"]],
+  url: [
+    ["text", "richText"],
+    ["url", "string"],
+  ],
+  email_address: [
+    ["text", "richText"],
+    ["email_address", "string"],
+  ],
+  phone_number: [
+    ["text", "richText"],
+    ["phone_number", "string"],
+  ],
+  bank_card_number: [
+    ["text", "richText"],
+    ["bank_card_number", "string"],
+  ],
+  mention: [
+    ["text", "richText"],
+    ["username", "string"],
+  ],
+  hashtag: [
+    ["text", "richText"],
+    ["hashtag", "string"],
+  ],
+  cashtag: [
+    ["text", "richText"],
+    ["cashtag", "string"],
+  ],
+  bot_command: [
+    ["text", "richText"],
+    ["bot_command", "string"],
+  ],
+  anchor: [["name", "string"]],
+  anchor_link: [
+    ["text", "richText"],
+    ["anchor_name", "string"],
+  ],
+  reference: [
+    ["text", "richText"],
+    ["name", "string"],
+  ],
+  reference_link: [
+    ["text", "richText"],
+    ["reference_name", "string"],
+  ],
+}
+
+const telegramDateTimeFormatSchema = z.string().regex(/^(?:r|w?[dD]?[tT]?)$/)
+
+const rawTelegramUserFields: Record<
+  keyof TelegramRawUser,
+  { kind: "boolean" | "id" | "string"; optional: boolean }
+> = {
+  id: { kind: "id", optional: false },
+  is_bot: { kind: "boolean", optional: false },
+  first_name: { kind: "string", optional: false },
+  last_name: { kind: "string", optional: true },
+  username: { kind: "string", optional: true },
+  language_code: { kind: "string", optional: true },
+  is_premium: { kind: "boolean", optional: true },
+  added_to_attachment_menu: { kind: "boolean", optional: true },
+  can_join_groups: { kind: "boolean", optional: true },
+  can_read_all_group_messages: { kind: "boolean", optional: true },
+  supports_guest_queries: { kind: "boolean", optional: true },
+  supports_inline_queries: { kind: "boolean", optional: true },
+  can_connect_to_business: { kind: "boolean", optional: true },
+  has_main_web_app: { kind: "boolean", optional: true },
+  has_topics_enabled: { kind: "boolean", optional: true },
+  allows_users_to_create_topics: { kind: "boolean", optional: true },
+  can_manage_bots: { kind: "boolean", optional: true },
+  supports_join_request_queries: { kind: "boolean", optional: true },
+}
+
+const canonicalizeRawTelegramUser = (
+  value: unknown,
+): TelegramRawUser | undefined => {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    Array.isArray(value) ||
+    Object.getPrototypeOf(value) !== Object.prototype ||
+    Object.getOwnPropertySymbols(value).length > 0
+  ) {
+    return
+  }
+
+  const propertyNames = Object.getOwnPropertyNames(value)
+  const allowedNames = new Set(Object.keys(rawTelegramUserFields))
+  if (propertyNames.some((name) => !allowedNames.has(name))) {
+    return
+  }
+
+  const canonical: Record<string, unknown> = {}
+  for (const [name, field] of Object.entries(rawTelegramUserFields)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, name)
+    if (!descriptor) {
+      if (field.optional) {
+        continue
+      }
+      return
+    }
+    if (!(descriptor.enumerable && "value" in descriptor)) {
+      return
+    }
+
+    const fieldValue = descriptor.value
+    const valid =
+      (field.kind === "boolean" && typeof fieldValue === "boolean") ||
+      (field.kind === "string" &&
+        typeof fieldValue === "string" &&
+        fieldValue.trim().length > 0) ||
+      (field.kind === "id" &&
+        typeof fieldValue === "number" &&
+        Number.isSafeInteger(fieldValue) &&
+        fieldValue > 0 &&
+        fieldValue <= 2 ** 52 - 1)
+    if (!valid) {
+      return
+    }
+    canonical[name] = fieldValue
+  }
+
+  return canonical as TelegramRawUser
+}
+
+const canonicalizeTelegramRichTextScalar = (
+  kind: Exclude<TelegramRichTextFieldKind, "richText">,
+  value: unknown,
+): unknown | undefined => {
+  if (kind === "string") {
+    return typeof value === "string" ? value : undefined
+  }
+  if (kind === "integer") {
+    return typeof value === "number" && Number.isInteger(value)
+      ? value
+      : undefined
+  }
+  if (kind === "dateTimeFormat") {
+    return telegramDateTimeFormatSchema.safeParse(value).success
+      ? value
+      : undefined
+  }
+  return canonicalizeRawTelegramUser(value)
+}
 
 const canonicalizeTelegramRichText = (
   root: unknown,
@@ -664,7 +920,7 @@ const canonicalizeTelegramRichText = (
       return
     }
 
-    destination.wrapper.text = value
+    destination.object[destination.key] = value
   }
 
   try {
@@ -819,35 +1075,94 @@ const canonicalizeTelegramRichText = (
         entry.value,
         "type",
       )
-      const textDescriptor = Object.getOwnPropertyDescriptor(
-        entry.value,
-        "text",
-      )
       if (
-        propertyNames.length !== 2 ||
         Object.getOwnPropertySymbols(entry.value).length > 0 ||
         !(typeDescriptor?.enumerable && "value" in typeDescriptor) ||
-        !(textDescriptor?.enumerable && "value" in textDescriptor) ||
         typeof typeDescriptor.value !== "string" ||
-        !telegramRichTextFormattingTypeNames.has(typeDescriptor.value)
+        !Object.hasOwn(telegramRichTextDescriptors, typeDescriptor.value)
       ) {
         return {
           violation: { message: richTextStructureMessage, path: entry.path },
         }
       }
 
-      const canonicalWrapper: TelegramRichTextFormattingWrapper = {
-        type: typeDescriptor.value as TelegramRichTextFormattingType,
-        text: "",
+      const type =
+        typeDescriptor.value as (typeof telegramRichTextTypes)[number]
+      const fields = telegramRichTextDescriptors[type]
+      if (propertyNames.length !== fields.length + 1) {
+        return {
+          violation: { message: richTextStructureMessage, path: entry.path },
+        }
       }
-      assignCanonicalValue(entry, canonicalWrapper)
 
-      entries.push({
-        depth,
-        destination: { wrapper: canonicalWrapper },
-        path: [...entry.path, "text"],
-        value: textDescriptor.value,
-      })
+      const canonicalObject: Record<string, unknown> = { type }
+      const recursiveFields: { name: string; value: unknown }[] = []
+      for (const [name, kind] of fields) {
+        const descriptor = Object.getOwnPropertyDescriptor(entry.value, name)
+        if (!(descriptor?.enumerable && "value" in descriptor)) {
+          return {
+            violation: {
+              message: richTextStructureMessage,
+              path: [...entry.path, name],
+            },
+          }
+        }
+        if (kind === "richText") {
+          canonicalObject[name] = ""
+          recursiveFields.push({ name, value: descriptor.value })
+          continue
+        }
+
+        const canonical = canonicalizeTelegramRichTextScalar(
+          kind,
+          descriptor.value,
+        )
+        if (canonical === undefined) {
+          return {
+            violation: {
+              message: richTextStructureMessage,
+              path: [...entry.path, name],
+            },
+          }
+        }
+        canonicalObject[name] = canonical
+
+        if (
+          typeof canonical === "string" &&
+          (name === "alternative_text" || name === "expression")
+        ) {
+          textCodePoints = addUnicodeCodePointsUpToLimit(
+            canonical,
+            textCodePoints,
+            TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS,
+          )
+          if (textCodePoints > TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS) {
+            return {
+              violation: {
+                message: `RichText supports at most ${TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS} cumulative Unicode code points`,
+                path: [...entry.path, name],
+              },
+            }
+          }
+        }
+      }
+
+      assignCanonicalValue(
+        entry,
+        canonicalObject as unknown as TelegramRichTextObject,
+      )
+      for (let index = recursiveFields.length - 1; index >= 0; index -= 1) {
+        const field = recursiveFields[index]
+        if (!field) {
+          continue
+        }
+        entries.push({
+          depth,
+          destination: { key: field.name, object: canonicalObject },
+          path: [...entry.path, field.name],
+          value: field.value,
+        })
+      }
     }
   } catch {
     return {
@@ -1164,33 +1479,7 @@ const telegramInputFileReferencePropertyNames = new Set([
   "thumbnail",
 ])
 
-const telegramRichTextTypeNames = new Set([
-  "bold",
-  "italic",
-  "underline",
-  "strikethrough",
-  "spoiler",
-  "date_time",
-  "text_mention",
-  "subscript",
-  "superscript",
-  "marked",
-  "code",
-  "custom_emoji",
-  "mathematical_expression",
-  "url",
-  "email_address",
-  "phone_number",
-  "bank_card_number",
-  "mention",
-  "hashtag",
-  "cashtag",
-  "bot_command",
-  "anchor",
-  "anchor_link",
-  "reference",
-  "reference_link",
-])
+const telegramRichTextTypeNames = new Set<string>(telegramRichTextTypes)
 
 const telegramNestedRichBlockTypes = new Set<TelegramRichBlockType>([
   "collage",
@@ -1687,6 +1976,19 @@ const createTelegramRichMessageSchema = ({
             message: "Thinking blocks are allowed only in Rich Message drafts",
             path: blockInspection.hasThinkingPath,
           })
+        }
+
+        for (const entry of blockInspection.richTextEntries) {
+          const result = telegramRichTextSchema.safeParse(entry.value)
+          if (!result.success) {
+            for (const issue of result.error.issues) {
+              ctx.addIssue({
+                code: "custom",
+                message: issue.message,
+                path: [...entry.path, ...issue.path],
+              })
+            }
+          }
         }
 
         const richTextInspection = inspectTelegramRichText(

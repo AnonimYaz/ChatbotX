@@ -29,12 +29,163 @@ const MESSAGE_TEXT_MAX_UTF16_CODE_UNITS = 4096
 const MESSAGE_MAX_ENTITIES = 4096
 const URL_MAX_LENGTH = 2048
 const realisticCustomEmojiId = "5368324170671202286"
-const richTextFormattingTypes = [
-  "bold",
-  "italic",
-  "underline",
-  "strikethrough",
-  "spoiler",
+const rawTelegramUser = { id: 42, is_bot: false, first_name: "Alice" }
+const richTextCases = [
+  [
+    "bold",
+    { type: "bold", text: "important" },
+    { type: "bold", text: "important", extra: true },
+  ],
+  ["italic", { type: "italic", text: ["one", " two"] }, { type: "italic" }],
+  [
+    "underline",
+    { type: "underline", text: { type: "bold", text: "nested" } },
+    { type: "underline", text: 1 },
+  ],
+  [
+    "strikethrough",
+    { type: "strikethrough", text: "removed" },
+    { type: "strike", text: "removed" },
+  ],
+  [
+    "spoiler",
+    { type: "spoiler", text: "secret" },
+    { type: "spoiler", text: null },
+  ],
+  [
+    "date_time",
+    {
+      type: "date_time",
+      text: "now",
+      unix_time: 1_787_054_400,
+      date_time_format: "wDT",
+    },
+    {
+      type: "date_time",
+      text: "now",
+      unix_time: 1_787_054_400,
+      date_time_format: "dd MMM yyyy HH:mm",
+    },
+  ],
+  [
+    "text_mention",
+    { type: "text_mention", text: "Alice", user: rawTelegramUser },
+    { type: "text_mention", text: "Alice", user: 42 },
+  ],
+  [
+    "subscript",
+    { type: "subscript", text: "2" },
+    { type: "subscript", value: "2" },
+  ],
+  [
+    "superscript",
+    { type: "superscript", text: "2" },
+    { type: "superscript", text: { type: "unknown", text: "2" } },
+  ],
+  [
+    "marked",
+    { type: "marked", text: "highlighted" },
+    { type: "marked", text: "highlighted", color: "yellow" },
+  ],
+  ["code", { type: "code", text: "const x = 1" }, { type: "code", text: 42 }],
+  [
+    "custom_emoji",
+    {
+      type: "custom_emoji",
+      custom_emoji_id: realisticCustomEmojiId,
+      alternative_text: "🙂",
+    },
+    {
+      type: "custom_emoji",
+      customEmojiId: realisticCustomEmojiId,
+      alternativeText: "🙂",
+    },
+  ],
+  [
+    "mathematical_expression",
+    { type: "mathematical_expression", expression: "x^2+y^2=z^2" },
+    { type: "mathematical_expression", text: "x^2" },
+  ],
+  [
+    "url",
+    { type: "url", text: "Example", url: "https://example.com" },
+    { type: "url", text: "Example", url: 123 },
+  ],
+  [
+    "email_address",
+    {
+      type: "email_address",
+      text: "a@example.com",
+      email_address: "a@example.com",
+    },
+    {
+      type: "email_address",
+      text: "a@example.com",
+      emailAddress: "a@example.com",
+    },
+  ],
+  [
+    "phone_number",
+    {
+      type: "phone_number",
+      text: "+1 202 555 0123",
+      phone_number: "+120****0123",
+    },
+    { type: "phone_number", text: "+1", phone_number: 12_025_550_123 },
+  ],
+  [
+    "bank_card_number",
+    {
+      type: "bank_card_number",
+      text: "4242",
+      bank_card_number: "4242424242424242",
+    },
+    { type: "bank_card_number", text: "4242", bank_card_number: 4242 },
+  ],
+  [
+    "mention",
+    { type: "mention", text: "@alice", username: "alice" },
+    { type: "mention", text: "@alice" },
+  ],
+  [
+    "hashtag",
+    { type: "hashtag", text: "#bots", hashtag: "bots" },
+    { type: "hashtag", text: "#bots" },
+  ],
+  [
+    "cashtag",
+    { type: "cashtag", text: "$USD", cashtag: "USD" },
+    { type: "cashtag", text: "$USD", cashtag: 1 },
+  ],
+  [
+    "bot_command",
+    { type: "bot_command", text: "/start", bot_command: "/start" },
+    { type: "bot_command", text: "/start", botCommand: "/start" },
+  ],
+  [
+    "anchor",
+    { type: "anchor", name: "details" },
+    { type: "anchor", name: "details", text: "Details" },
+  ],
+  [
+    "anchor_link",
+    { type: "anchor_link", text: "Back to top", anchor_name: "" },
+    { type: "anchor_link", text: "Details", anchorName: "details" },
+  ],
+  [
+    "reference",
+    { type: "reference", text: "1", name: "footnote-1" },
+    { type: "reference", text: "1" },
+  ],
+  [
+    "reference_link",
+    {
+      type: "reference_link",
+      text: "See note 1",
+      reference_name: "footnote-1",
+    },
+    { type: "reference_link", text: "See note 1", referenceName: "footnote-1" },
+  ],
 ] as const
 
 const entityCases = [
@@ -168,19 +319,159 @@ const nestedRichTextArray = (depth: number): unknown => {
 }
 
 describe("Telegram RichText formatting primitives", () => {
-  it("preserves strings, non-empty arrays, and the five formatting wrappers", () => {
+  it("covers each official RichText discriminator exactly once", () => {
+    expect(richTextCases.map(([type]) => type)).toEqual([
+      "bold",
+      "italic",
+      "underline",
+      "strikethrough",
+      "spoiler",
+      "date_time",
+      "text_mention",
+      "subscript",
+      "superscript",
+      "marked",
+      "code",
+      "custom_emoji",
+      "mathematical_expression",
+      "url",
+      "email_address",
+      "phone_number",
+      "bank_card_number",
+      "mention",
+      "hashtag",
+      "cashtag",
+      "bot_command",
+      "anchor",
+      "anchor_link",
+      "reference",
+      "reference_link",
+    ])
+  })
+
+  it("preserves strings, non-empty arrays, and all 25 official objects", () => {
     const values = [
       "",
       "  preserved whitespace  ",
       ["plain", { type: "bold", text: "formatted" }],
-      ...richTextFormattingTypes.map((type) => ({
-        type,
-        text: ["before", { type: "italic", text: "inside" }],
-      })),
+      ...richTextCases.map(([, valid]) => valid),
     ]
 
     for (const value of values) {
       expect(telegramRichTextSchema.parse(value)).toEqual(value)
+    }
+  })
+
+  it("rejects the invalid fixture for every official RichText object", () => {
+    expect(richTextCases).toHaveLength(25)
+    for (const [type, , invalid] of richTextCases) {
+      expect(telegramRichTextSchema.safeParse(invalid).success, type).toBe(
+        false,
+      )
+    }
+  })
+
+  it("rejects unknown keys on every official RichText object", () => {
+    for (const [type, valid] of richTextCases) {
+      expect(
+        telegramRichTextSchema.safeParse({ ...valid, unexpected: true })
+          .success,
+        type,
+      ).toBe(false)
+    }
+  })
+
+  it("strictly canonicalizes raw text_mention users", () => {
+    const source = {
+      type: "text_mention",
+      text: "Alice",
+      user: { ...rawTelegramUser, username: "alice" },
+    }
+    const parsed = telegramRichTextSchema.parse(source)
+
+    expect(parsed).toEqual(source)
+    expect(parsed).not.toBe(source)
+    expect((parsed as { user: unknown }).user).not.toBe(source.user)
+    expect(
+      telegramRichTextSchema.safeParse({
+        ...source,
+        user: { ...source.user, unexpected: true },
+      }).success,
+    ).toBe(false)
+  })
+
+  it("allows and enforces every official object in its documented contexts", () => {
+    const contexts = {
+      incoming: (text: unknown) => telegramRichTextSchema.safeParse(text),
+      final: (text: unknown) =>
+        telegramRichMessageSchema.safeParse({ blocks: [paragraphBlock(text)] }),
+      draft: (text: unknown) =>
+        telegramRichDraftMessageSchema.safeParse({
+          blocks: [paragraphBlock(text)],
+        }),
+    } as const
+
+    for (const [type, valid, invalid] of richTextCases) {
+      for (const [context, parse] of Object.entries(contexts)) {
+        expect(parse(valid).success, `${type} valid in ${context}`).toBe(true)
+        expect(parse(invalid).success, `${type} invalid in ${context}`).toBe(
+          false,
+        )
+      }
+    }
+  })
+
+  it("keeps the standalone RichBlock boundary forward-compatible", () => {
+    const block = {
+      type: "paragraph",
+      text: { type: "bold", text: "future-compatible", extra: true },
+    }
+
+    expect(telegramInputRichBlockSchema.parse(block)).toEqual(block)
+  })
+
+  it("does not invent scalar constraints absent from the RichText contract", () => {
+    expect(
+      telegramRichTextSchema.safeParse({
+        type: "custom_emoji",
+        custom_emoji_id: "",
+        alternative_text: "",
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichTextSchema.safeParse({ type: "url", text: "label", url: "" })
+        .success,
+    ).toBe(true)
+    expect(
+      telegramRichTextSchema.safeParse({
+        type: "date_time",
+        text: "later",
+        unix_time: 2 ** 53,
+        date_time_format: "",
+      }).success,
+    ).toBe(true)
+  })
+
+  it("enforces the official date_time_format grammar including empty", () => {
+    const base = { type: "date_time", text: "now", unix_time: 0 }
+    for (const date_time_format of ["", "r", "w", "D", "T", "wdt", "wDT"]) {
+      expect(
+        telegramRichTextSchema.safeParse({ ...base, date_time_format }).success,
+        JSON.stringify(date_time_format),
+      ).toBe(true)
+    }
+    for (const date_time_format of [
+      "R",
+      "rw",
+      "dw",
+      "tt",
+      "date",
+      "dd MMM yyyy HH:mm",
+    ]) {
+      expect(
+        telegramRichTextSchema.safeParse({ ...base, date_time_format }).success,
+        date_time_format,
+      ).toBe(false)
     }
   })
 
@@ -370,7 +661,7 @@ describe("Telegram RichText formatting primitives", () => {
     })
   })
 
-  it("rejects values outside the initial RichText slice", () => {
+  it("rejects values outside the official RichText contract", () => {
     const values = [
       null,
       undefined,
@@ -379,8 +670,7 @@ describe("Telegram RichText formatting primitives", () => {
       1n,
       Symbol("rich-text"),
       () => "rich-text",
-      { type: "code", text: "later slice" },
-      { type: "date_time", text: "later slice", unix_time: 0 },
+      { type: "date_time", text: "missing format", unix_time: 0 },
       { type: "bold" },
       { type: "bold", text: "valid", unknown: true },
       { type: "bold", text: 42 },
@@ -460,6 +750,19 @@ describe("Telegram RichText formatting primitives", () => {
     expect(telegramRichTextSchema.safeParse(`${atLimit}😀`).success).toBe(false)
     expect(telegramRichTextSchema.safeParse([atLimit, ""]).success).toBe(true)
     expect(telegramRichTextSchema.safeParse([atLimit, "x"]).success).toBe(false)
+    expect(
+      telegramRichTextSchema.safeParse({
+        type: "custom_emoji",
+        custom_emoji_id: "",
+        alternative_text: atLimit,
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichTextSchema.safeParse({
+        type: "mathematical_expression",
+        expression: `${atLimit}x`,
+      }).success,
+    ).toBe(false)
   })
 
   it("accepts nesting depth 16 and rejects deeper adversarial values safely", () => {

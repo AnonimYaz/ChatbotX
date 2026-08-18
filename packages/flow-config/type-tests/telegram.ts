@@ -16,15 +16,53 @@ export const validTelegramRichText: readonly TelegramRichText[] = [
   { type: "underline", text: "underline" },
   { type: "strikethrough", text: "strikethrough" },
   { type: "spoiler", text: "spoiler" },
+  {
+    type: "date_time",
+    text: "now",
+    unix_time: 1_787_054_400,
+    date_time_format: "wDT",
+  },
+  {
+    type: "text_mention",
+    text: "Alice",
+    user: { id: 42, is_bot: false, first_name: "Alice" },
+  },
+  { type: "subscript", text: "2" },
+  { type: "superscript", text: "2" },
+  { type: "marked", text: "marked" },
+  { type: "code", text: "code" },
+  {
+    type: "custom_emoji",
+    custom_emoji_id: "5368324170671202286",
+    alternative_text: "🙂",
+  },
+  { type: "mathematical_expression", expression: "x^2" },
+  { type: "url", text: "Example", url: "https://example.com" },
+  {
+    type: "email_address",
+    text: "a@example.com",
+    email_address: "a@example.com",
+  },
+  { type: "phone_number", text: "+1", phone_number: "+1" },
+  { type: "bank_card_number", text: "4242", bank_card_number: "4242" },
+  { type: "mention", text: "@alice", username: "alice" },
+  { type: "hashtag", text: "#bots", hashtag: "bots" },
+  { type: "cashtag", text: "$USD", cashtag: "USD" },
+  { type: "bot_command", text: "/start", bot_command: "/start" },
+  { type: "anchor", name: "details" },
+  { type: "anchor_link", text: "top", anchor_name: "" },
+  { type: "reference", text: "1", name: "footnote-1" },
+  { type: "reference_link", text: "note", reference_name: "footnote-1" },
 ]
 
 // @ts-expect-error RichText arrays must be non-empty
 export const emptyTelegramRichText: TelegramRichText = []
 
-// @ts-expect-error code belongs to a later RichText slice
-export const unsupportedTelegramRichText: TelegramRichText = {
-  type: "code",
-  text: "later slice",
+// @ts-expect-error date_time requires its official date_time_format field
+export const dateTimeWithoutFormat: TelegramRichText = {
+  type: "date_time",
+  text: "now",
+  unix_time: 0,
 }
 
 // @ts-expect-error formatting wrappers require text
@@ -32,17 +70,41 @@ export const formattingTelegramRichTextMissingText: TelegramRichText = {
   type: "bold",
 }
 
+const wrongFormattingText = { type: "bold" as const, text: 42 }
 // @ts-expect-error formatting wrapper text must be RichText
-export const formattingTelegramRichTextWithWrongText: TelegramRichText = {
-  type: "bold",
-  text: 42,
-}
+export const formattingTelegramRichTextWithWrongText: TelegramRichText =
+  wrongFormattingText
 
 export const formattingTelegramRichTextWithUnknownKey: TelegramRichText = {
   type: "bold",
   text: "strict",
   // @ts-expect-error formatting wrappers reject unknown keys
   unknown: true,
+}
+
+const customEmojiWithCamelCaseKeys = {
+  type: "custom_emoji" as const,
+  customEmojiId: "5368324170671202286",
+  alternativeText: "🙂",
+}
+// @ts-expect-error RichText uses the official snake_case custom emoji keys
+export const invalidCustomEmojiKeys: TelegramRichText =
+  customEmojiWithCamelCaseKeys
+
+const textMentionWithCamelCaseUser = {
+  type: "text_mention" as const,
+  text: "Alice",
+  user: { id: 42, isBot: false, firstName: "Alice" },
+}
+// @ts-expect-error text_mention embeds a raw snake_case Telegram User
+export const invalidTextMentionUser: TelegramRichText =
+  textMentionWithCamelCaseUser
+
+export const anchorWithText: TelegramRichText = {
+  type: "anchor",
+  name: "details",
+  // @ts-expect-error anchor has no recursive text slot
+  text: "Details",
 }
 
 export const validTelegramUser: TelegramUser = {
