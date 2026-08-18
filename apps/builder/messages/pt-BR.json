@@ -3498,6 +3498,135 @@
       "disabled": "Desativada"
     }
   },
+  "telegramMessageOptions": {
+    "title": "Telegram formatting",
+    "description": "Add native Telegram formatting and delivery options while keeping a plain-text fallback.",
+    "toggle": "Enable Telegram formatting",
+    "mode": {
+      "group": "Telegram message format",
+      "conventional": "Formatted message",
+      "advanced": "Advanced Rich Message"
+    },
+    "body": {
+      "placeholder": "Write the formatted Telegram message"
+    },
+    "preview": {
+      "title": "Link preview",
+      "url": "Preview URL",
+      "size": {
+        "large": "Prefer large media"
+      },
+      "above": "Show preview above text",
+      "disabled": "Disable link preview"
+    },
+    "effect": {
+      "label": "Message effect ID"
+    },
+    "delivery": {
+      "title": "Delivery",
+      "silent": "Send silently",
+      "protected": "Protect message content"
+    },
+    "caption": {
+      "title": "Attachment caption",
+      "placeholder": "Write the formatted caption",
+      "spoiler": "Hide media behind a spoiler",
+      "above": "Show caption above media"
+    },
+    "eligibility": {
+      "premiumOwner": "Custom emoji and message effects can depend on the Telegram account or bot owner's eligibility.",
+      "fragmentChannel": "Styled inline buttons require an eligible Fragment-linked Telegram channel or bot configuration."
+    },
+    "advanced": {
+      "addDraft": "Add draft update",
+      "draft": "Draft {number}",
+      "draftId": "Draft ID",
+      "emptyPreview": "Nothing to preview",
+      "finalMessage": "Final message",
+      "intervalMs": "Draft interval (ms)",
+      "modeGroup": "Rich Message representation",
+      "modes": {
+        "html": "HTML",
+        "markdown": "Markdown",
+        "blocks": "Blocks JSON",
+        "media": "Media JSON"
+      },
+      "preview": "Rich Message preview",
+      "removeDraft": "Remove draft update",
+      "settingsGroup": "Rich Message settings",
+      "source": "Rich Message source",
+      "template": "Insert {id}",
+      "templateGroup": "Rich Message templates",
+      "toggleRtl": "Right-to-left layout",
+      "toggleSkipEntityDetection": "Skip automatic entity detection"
+    }
+  },
+  "telegramRichTextEditor": {
+    "actions": {
+      "apply": "Apply",
+      "cancel": "Cancel",
+      "insert": "Insert"
+    },
+    "editor": {
+      "ariaLabel": "Telegram formatted text editor",
+      "placeholder": "Write a Telegram message"
+    },
+    "toolbar": {
+      "label": "Telegram formatting toolbar",
+      "bold": "Bold",
+      "italic": "Italic",
+      "underline": "Underline",
+      "strike": "Strikethrough",
+      "spoiler": "Spoiler",
+      "code": "Inline code",
+      "pre": "Preformatted block",
+      "blockquote": "Block quote",
+      "expandableBlockquote": "Expandable block quote",
+      "link": "Link",
+      "mention": "Telegram user mention",
+      "customEmoji": "Custom emoji",
+      "dateTime": "Localized date and time"
+    },
+    "link": {
+      "title": "Insert link",
+      "description": "Enter an approved HTTP, HTTPS, mail, phone, or Telegram URL.",
+      "urlLabel": "URL",
+      "error": "Enter a supported URL."
+    },
+    "mention": {
+      "title": "Mention Telegram user",
+      "description": "Enter the numeric Telegram user ID.",
+      "userIdLabel": "Telegram user ID",
+      "error": "Enter a valid Telegram user ID.",
+      "fallback": "User {userId}"
+    },
+    "pre": {
+      "title": "Insert preformatted block",
+      "description": "Optionally identify the programming language.",
+      "languageLabel": "Language",
+      "error": "Use up to 32 letters, numbers, or common language-name symbols."
+    },
+    "customEmoji": {
+      "title": "Insert custom emoji",
+      "description": "Use an eligible Telegram custom emoji ID and a text fallback.",
+      "idLabel": "Custom emoji ID",
+      "idError": "Enter a valid Telegram custom emoji ID.",
+      "fallbackLabel": "Fallback emoji or text",
+      "fallbackError": "Enter a fallback value.",
+      "insert": "Insert custom emoji",
+      "remove": "Remove",
+      "saved": "Saved custom emoji"
+    },
+    "dateTime": {
+      "title": "Insert localized date and time",
+      "description": "Telegram will render the Unix timestamp in the reader's local time.",
+      "unixLabel": "Unix timestamp",
+      "unixError": "Enter a valid non-negative Unix timestamp.",
+      "formatLabel": "Display format",
+      "fallbackLabel": "Fallback text",
+      "fallbackError": "Enter fallback text."
+    }
+  },
   "telegram": {
     "description": "Esta integração permite criar bots do Telegram.",
     "title": "Telegram"

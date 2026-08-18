@@ -1,7 +1,10 @@
 "use client"
 
-import type { ChannelType } from "@chatbotx.io/database/partials"
-import type { TelegramMessageOptions } from "@chatbotx.io/flow-config"
+import { type ChannelType, channelTypes } from "@chatbotx.io/database/partials"
+import {
+  type TelegramMessageOptions,
+  telegramMessageOptionsSchema,
+} from "@chatbotx.io/flow-config"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -44,6 +47,7 @@ import {
 } from "@/features/conversations/utils/bot-state"
 import { InboxIcon } from "@/features/inboxes/components/inbox-icon"
 import { QuickRepliesPopover } from "@/features/saved-replies/quick-replies-popover"
+import { TelegramMessageOptions as TelegramMessageOptionsPanel } from "@/features/telegram/components/telegram-message-options"
 import { authClient } from "@/lib/auth/auth-client"
 import { useChatStore } from "../../chat/store/chat-store-provider"
 import { createMessageAction } from "../actions/create-message.action"
@@ -52,6 +56,7 @@ import {
   type CreateMessageRequest,
   createManualMessageFormReset,
   createMessageRequest,
+  resolveManualMessageTarget,
 } from "../schema/mutation"
 import { FileUploadPreview } from "./file-upload"
 import { InputMenu } from "./input-menu"
@@ -512,6 +517,33 @@ export const MessageInput = () => {
     name: "files",
   })
   const hasFiles = Array.isArray(files) && files.length > 0
+  const telegramOptions = useWatch({
+    control: form.control,
+    name: "telegram",
+  })
+  const messageText = useWatch({
+    control: form.control,
+    name: "text",
+  })
+  const draftClientId = useWatch({
+    control: form.control,
+    name: "clientId",
+  })
+  const manualMessageTarget = useMemo(
+    () =>
+      resolveManualMessageTarget({
+        contactInboxes: conversation?.contactInboxes ?? [],
+      }),
+    [conversation?.contactInboxes],
+  )
+  const isTelegramManualTarget =
+    manualMessageTarget?.channel === channelTypes.enum.telegram
+
+  useEffect(() => {
+    if (!isTelegramManualTarget && form.getValues("telegram") !== undefined) {
+      form.setValue("telegram", undefined, { shouldValidate: true })
+    }
+  }, [form, isTelegramManualTarget])
 
   // Early return if no active conversation
   if (!activeConversationId) {
@@ -608,6 +640,24 @@ export const MessageInput = () => {
               </Button>
             </div>
           )}
+          {isTelegramManualTarget ? (
+            <div className="mb-2 px-2.5">
+              <TelegramMessageOptionsPanel
+                draftKey={`${activeConversationId}:${draftClientId ?? ""}`}
+                hasFiles={hasFiles}
+                onChange={(value) =>
+                  form.setValue("telegram", value, { shouldValidate: true })
+                }
+                onTextChange={(value) =>
+                  form.setValue("text", value, { shouldValidate: true })
+                }
+                text={messageText ?? ""}
+                value={
+                  telegramMessageOptionsSchema.safeParse(telegramOptions).data
+                }
+              />
+            </div>
+          ) : null}
           <div className="mb-1 w-full px-2.5 py-1">
             <Controller
               control={form.control}

@@ -174,6 +174,33 @@ const parseJsonSource = (source: string): unknown => {
 const containsThinkingHtml = (source: string): boolean =>
   THINKING_HTML.test(source)
 
+const containsThinkingBlock = (value: unknown): boolean => {
+  const pending: unknown[] = [value]
+  let visited = 0
+  while (pending.length > 0 && visited < 2048) {
+    visited += 1
+    const entry = pending.pop()
+    if (Array.isArray(entry)) {
+      pending.push(...entry)
+      continue
+    }
+    if (!(entry && typeof entry === "object")) {
+      continue
+    }
+    const record = entry as Record<string, unknown>
+    if (record.type === "thinking") {
+      return true
+    }
+    if (Array.isArray(record.blocks)) {
+      pending.push(...record.blocks)
+    }
+    if (Array.isArray(record.items)) {
+      pending.push(...record.items)
+    }
+  }
+  return false
+}
+
 export const applyTelegramRichMessageEditorSource = ({
   current,
   mode,
@@ -203,10 +230,13 @@ export const applyTelegramRichMessageEditorSource = ({
           "Thinking HTML is allowed only in Rich Message drafts",
         )
       }
-      const representation =
-        mode === "blocks"
-          ? { blocks: parseJsonSource(source) }
-          : { [mode]: source }
+      const blocks = mode === "blocks" ? parseJsonSource(source) : undefined
+      if (target === "final" && containsThinkingBlock(blocks)) {
+        throw new TypeError(
+          "Thinking blocks are allowed only in Rich Message drafts",
+        )
+      }
+      const representation = mode === "blocks" ? { blocks } : { [mode]: source }
       candidate = { ...commonSettings(current), ...representation }
     }
 
