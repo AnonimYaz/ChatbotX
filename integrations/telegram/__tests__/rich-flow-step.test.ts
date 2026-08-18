@@ -1,0 +1,594 @@
+import { ChannelErrorCategory } from "@chatbotx.io/sdk"
+import { beforeEach, describe, expect, test, vi } from "vitest"
+
+const mocks = vi.hoisted(() => ({
+  sendTelegramAnimation: vi.fn(),
+  sendTelegramAudio: vi.fn(),
+  sendTelegramDocument: vi.fn(),
+  sendTelegramMessage: vi.fn(),
+  sendTelegramPhoto: vi.fn(),
+  sendTelegramRichMessage: vi.fn(),
+  sendTelegramRichMessageDraft: vi.fn(),
+  sendTelegramVideo: vi.fn(),
+}))
+
+vi.mock("../src/apis/bot", () => mocks)
+
+vi.mock("../src/lib/logger", () => ({
+  logger: {
+    debug: vi.fn(),
+    error: vi.fn(),
+    info: vi.fn(),
+    warn: vi.fn(),
+  },
+}))
+
+import { sendFlowStep } from "../src/handlers/message/outgoing-message"
+import {
+  convertFlowStepAudio,
+  convertFlowStepFile,
+  convertFlowStepImage,
+  convertFlowStepVideo,
+} from "../src/handlers/message/outgoing-message/send-attachment"
+import { convertFlowStepCarousel } from "../src/handlers/message/outgoing-message/send-carousel"
+import { convertFlowStepText } from "../src/handlers/message/outgoing-message/send-text"
+
+const CUSTOM_EMOJI_ID = "5368324170671202286"
+const auth = { secretText: "123456789:TEST_ONLY_BOT_TOKEN" }
+const contact = { id: "contact-1", sourceId: "42" }
+
+const sendStep = (
+  step: Record<string, unknown>,
+  quickReplies?: readonly Record<string, unknown>[],
+) =>
+  sendFlowStep({
+    ctx: { auth },
+    data: {
+      contact,
+      flowId: "flow-1",
+      flowVersionId: "flow-version-1",
+      step,
+      quickReplies,
+    },
+  } as never)
+
+const noButtons = [] as never[]
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  mocks.sendTelegramMessage.mockResolvedValue(201)
+  mocks.sendTelegramPhoto.mockResolvedValue(202)
+  mocks.sendTelegramVideo.mockResolvedValue(203)
+  mocks.sendTelegramAudio.mockResolvedValue(204)
+  mocks.sendTelegramDocument.mockResolvedValue(205)
+  mocks.sendTelegramAnimation.mockResolvedValue(206)
+  mocks.sendTelegramRichMessage.mockResolvedValue(207)
+  mocks.sendTelegramRichMessageDraft.mockResolvedValue(true)
+})
+
+describe("Telegram rich flow steps", () => {
+  test("keeps legacy converter payloads deeply equal when Telegram options are absent", () => {
+    const baseData = { contact, flowId: "flow-1" }
+
+    const [text] = Array.from(
+      convertFlowStepText({
+        data: {
+          ...baseData,
+          step: {
+            id: "text-1",
+            stepType: "sendText",
+            text: "Legacy text",
+            buttons: noButtons,
+          },
+        },
+      } as never),
+    )
+    const [image] = Array.from(
+      convertFlowStepImage({
+        data: {
+          ...baseData,
+          step: {
+            id: "image-1",
+            stepType: "sendImage",
+            url: "https://example.com/photo.jpg",
+            buttons: noButtons,
+          },
+        },
+      } as never),
+    )
+    const [video] = Array.from(
+      convertFlowStepVideo({
+        data: {
+          ...baseData,
+          step: {
+            id: "video-1",
+            stepType: "sendVideo",
+            url: "https://example.com/video.mp4",
+            buttons: noButtons,
+          },
+        },
+      } as never),
+    )
+    const [audio] = Array.from(
+      convertFlowStepAudio({
+        data: {
+          ...baseData,
+          step: {
+            id: "audio-1",
+            stepType: "sendAudio",
+            url: "https://example.com/audio.mp3",
+            buttons: noButtons,
+          },
+        },
+      } as never),
+    )
+    const [file] = Array.from(
+      convertFlowStepFile({
+        data: {
+          ...baseData,
+          step: {
+            id: "file-1",
+            stepType: "sendFile",
+            url: "https://example.com/file.pdf",
+            buttons: noButtons,
+          },
+        },
+      } as never),
+    )
+    const [carousel] = Array.from(
+      convertFlowStepCarousel({
+        data: {
+          ...baseData,
+          step: {
+            id: "carousel-1",
+            stepType: "sendCarousel",
+            cards: [
+              {
+                id: "card-1",
+                stepType: "sendCard",
+                title: "Legacy card",
+                subtitle: "Legacy subtitle",
+                image: { url: "https://example.com/card.jpg" },
+                buttons: noButtons,
+              },
+            ],
+          },
+        },
+      } as never),
+    )
+
+    expect({ text, image, video, audio, file, carousel }).toEqual({
+      text: { chat_id: "42", text: "Legacy text" },
+      image: { chat_id: "42", photo: "https://example.com/photo.jpg" },
+      video: {
+        chat_id: "42",
+        video: "https://example.com/video.mp4",
+        reply_markup: undefined,
+      },
+      audio: { chat_id: "42", audio: "https://example.com/audio.mp3" },
+      file: { chat_id: "42", document: "https://example.com/file.pdf" },
+      carousel: {
+        chat_id: "42",
+        photo: "https://example.com/card.jpg",
+        caption: "Legacy card\nLegacy subtitle",
+        parse_mode: "HTML",
+        reply_markup: undefined,
+      },
+    })
+  })
+
+  test("uses already-resolved HTML exactly and preserves inline button actions and appearance", async () => {
+    await sendStep(
+      {
+        id: "text-rich",
+        stepType: "sendText",
+        text: "Hello Ada",
+        telegram: {
+          html: "<b>Hello Ada</b>",
+          linkPreviewOptions: {
+            isDisabled: true,
+            preferSmallMedia: true,
+          },
+          disableNotification: true,
+          protectContent: true,
+          messageEffectId: "flow-effect",
+        },
+        buttons: [
+          {
+            id: "open",
+            label: "Open",
+            buttonType: "openWebsite",
+            beforeStep: { url: "https://example.com/open" },
+            steps: [],
+            telegram: {
+              iconCustomEmojiId: CUSTOM_EMOJI_ID,
+              style: "primary",
+            },
+          },
+        ],
+      },
+      [
+        {
+          id: "continue",
+          label: "Continue",
+          buttonType: "postback",
+          postback: "flow-1::continue",
+          telegram: { style: "success" },
+        },
+      ],
+    )
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "<b>Hello Ada</b>",
+      parse_mode: "HTML",
+      link_preview_options: {
+        is_disabled: true,
+        prefer_small_media: true,
+      },
+      disable_notification: true,
+      protect_content: true,
+      message_effect_id: "flow-effect",
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: "Open",
+              url: "https://example.com/open",
+              icon_custom_emoji_id: CUSTOM_EMOJI_ID,
+              style: "primary",
+            },
+            {
+              text: "Continue",
+              callback_data: "flow-1::continue",
+              style: "success",
+            },
+          ],
+        ],
+      },
+    })
+  })
+
+  test("emits reply-keyboard rows without inline actions when keyboardMode is reply", async () => {
+    await sendStep({
+      id: "quick-reply",
+      stepType: "sendQuickReply",
+      message: "Choose",
+      telegram: { keyboardMode: "reply" },
+      buttons: [
+        {
+          id: "one",
+          label: "One",
+          buttonType: null,
+          beforeStep: null,
+          steps: [],
+          telegram: {
+            iconCustomEmojiId: CUSTOM_EMOJI_ID,
+            style: "success",
+          },
+        },
+        {
+          id: "two",
+          label: "Two",
+          buttonType: "openWebsite",
+          beforeStep: { url: "https://example.com/two" },
+          steps: [],
+          telegram: { style: "danger" },
+        },
+      ],
+    })
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Choose",
+      reply_markup: {
+        keyboard: [
+          [
+            {
+              text: "One",
+              icon_custom_emoji_id: CUSTOM_EMOJI_ID,
+              style: "success",
+            },
+            { text: "Two", style: "danger" },
+          ],
+        ],
+        resize_keyboard: true,
+        one_time_keyboard: true,
+      },
+    })
+  })
+
+  test("serializes supported and unsupported caption presentation fields for every flow media kind", async () => {
+    const caption = {
+      text: "Media 👍",
+      entities: [
+        { type: "bold", offset: 0, length: 5 },
+        {
+          type: "custom_emoji",
+          offset: 6,
+          length: 2,
+          customEmojiId: CUSTOM_EMOJI_ID,
+        },
+      ],
+      hasSpoiler: true,
+      showCaptionAboveMedia: true,
+    }
+    const delivery = {
+      disableNotification: true,
+      protectContent: true,
+      messageEffectId: "media-effect",
+    }
+
+    await sendStep({
+      id: "image-rich",
+      stepType: "sendImage",
+      url: "https://example.com/photo.jpg",
+      buttons: [],
+      telegram: { caption, ...delivery },
+    })
+    await sendStep({
+      id: "video-rich",
+      stepType: "sendVideo",
+      url: "https://example.com/video.mp4",
+      buttons: [],
+      telegram: { caption, ...delivery },
+    })
+    await sendStep({
+      id: "audio-rich",
+      stepType: "sendAudio",
+      url: "https://example.com/audio.mp3",
+      buttons: [],
+      telegram: { caption, ...delivery },
+    })
+    await sendStep({
+      id: "file-rich",
+      stepType: "sendFile",
+      url: "https://example.com/file.pdf",
+      buttons: [],
+      telegram: { caption, ...delivery },
+    })
+
+    const captionFields = {
+      caption: "Media 👍",
+      caption_entities: [
+        { type: "bold", offset: 0, length: 5 },
+        {
+          type: "custom_emoji",
+          offset: 6,
+          length: 2,
+          custom_emoji_id: CUSTOM_EMOJI_ID,
+        },
+      ],
+      disable_notification: true,
+      protect_content: true,
+      message_effect_id: "media-effect",
+    }
+    expect(mocks.sendTelegramPhoto).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      photo: "https://example.com/photo.jpg",
+      ...captionFields,
+      has_spoiler: true,
+      show_caption_above_media: true,
+    })
+    expect(mocks.sendTelegramVideo).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      video: "https://example.com/video.mp4",
+      reply_markup: undefined,
+      ...captionFields,
+      has_spoiler: true,
+      show_caption_above_media: true,
+    })
+    expect(mocks.sendTelegramAudio).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      audio: "https://example.com/audio.mp3",
+      ...captionFields,
+    })
+    expect(mocks.sendTelegramDocument).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      document: "https://example.com/file.pdf",
+      ...captionFields,
+    })
+  })
+
+  test("routes GIF steps to sendAnimation with caption, spoiler, delivery, and canonical quick replies", async () => {
+    await sendStep(
+      {
+        id: "gif-rich",
+        stepType: "sendGif",
+        url: "https://example.com/animation.gif",
+        telegram: {
+          caption: {
+            html: "<i>Animated</i>",
+            hasSpoiler: true,
+            showCaptionAboveMedia: true,
+          },
+          disableNotification: true,
+        },
+      },
+      [
+        {
+          id: "continue",
+          label: "Continue",
+          buttonType: "postback",
+          postback: "flow-1::continue",
+          telegram: {
+            iconCustomEmojiId: CUSTOM_EMOJI_ID,
+            style: "primary",
+          },
+        },
+      ],
+    )
+
+    expect(mocks.sendTelegramAnimation).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      animation: "https://example.com/animation.gif",
+      caption: "<i>Animated</i>",
+      parse_mode: "HTML",
+      has_spoiler: true,
+      show_caption_above_media: true,
+      disable_notification: true,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: "Continue",
+              callback_data: "flow-1::continue",
+              icon_custom_emoji_id: CUSTOM_EMOJI_ID,
+              style: "primary",
+            },
+          ],
+        ],
+      },
+    })
+    expect(mocks.sendTelegramDocument).not.toHaveBeenCalled()
+  })
+
+  test("uses each carousel card's Telegram options for photo captions, text HTML, and styled buttons", async () => {
+    await sendStep({
+      id: "carousel-rich",
+      stepType: "sendCarousel",
+      cards: [
+        {
+          id: "photo-card",
+          stepType: "sendCard",
+          title: "Photo fallback",
+          subtitle: "Subtitle fallback",
+          image: { url: "https://example.com/card.jpg" },
+          telegram: {
+            caption: {
+              html: "<b>Photo card</b>",
+              hasSpoiler: true,
+              showCaptionAboveMedia: true,
+            },
+            protectContent: true,
+          },
+          buttons: [
+            {
+              id: "photo-button",
+              label: "Photo action",
+              buttonType: "openWebsite",
+              beforeStep: { url: "https://example.com/photo" },
+              steps: [],
+              telegram: { style: "danger" },
+            },
+          ],
+        },
+        {
+          id: "text-card",
+          stepType: "sendCard",
+          title: "Text fallback",
+          telegram: {
+            html: "<u>Text card</u>",
+            linkPreviewOptions: { isDisabled: true },
+          },
+          buttons: [],
+        },
+      ],
+    })
+
+    expect(mocks.sendTelegramPhoto).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      photo: "https://example.com/card.jpg",
+      caption: "<b>Photo card</b>",
+      parse_mode: "HTML",
+      has_spoiler: true,
+      show_caption_above_media: true,
+      protect_content: true,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              text: "Photo action",
+              url: "https://example.com/photo",
+              style: "danger",
+            },
+          ],
+        ],
+      },
+    })
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "<u>Text card</u>",
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+      reply_markup: undefined,
+    })
+  })
+
+  test("sends all rich draft representations before one final blocks message", async () => {
+    const result = await sendStep({
+      id: "rich-draft-flow",
+      stepType: "sendText",
+      text: "Fallback",
+      buttons: [],
+      telegram: {
+        richMessage: {
+          blocks: [{ type: "paragraph", text: "Final blocks" }],
+        },
+        draftSequence: {
+          draftId: 91,
+          intervalMs: 0,
+          updates: [
+            { html: "<b>HTML draft</b>" },
+            { markdown: "**Markdown draft**" },
+            { blocks: [{ type: "thinking", text: "Blocks draft" }] },
+          ],
+        },
+      },
+    })
+
+    expect(mocks.sendTelegramRichMessageDraft.mock.calls).toEqual([
+      [
+        auth,
+        {
+          chat_id: 42,
+          draft_id: 91,
+          rich_message: { html: "<b>HTML draft</b>" },
+        },
+      ],
+      [
+        auth,
+        {
+          chat_id: 42,
+          draft_id: 91,
+          rich_message: { markdown: "**Markdown draft**" },
+        },
+      ],
+      [
+        auth,
+        {
+          chat_id: 42,
+          draft_id: 91,
+          rich_message: {
+            blocks: [{ type: "thinking", text: "Blocks draft" }],
+          },
+        },
+      ],
+    ])
+    expect(mocks.sendTelegramRichMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      rich_message: {
+        blocks: [{ type: "paragraph", text: "Final blocks" }],
+      },
+    })
+    expect(result).toEqual({ messageIds: ["207"] })
+  })
+
+  test("does not recompute stale entity offsets after variable resolution", async () => {
+    const error = await sendStep({
+      id: "stale-entities",
+      stepType: "sendText",
+      text: "Hi Ada",
+      buttons: [],
+      telegram: {
+        entities: [{ type: "bold", offset: 100, length: 3 }],
+      },
+    }).catch((cause: unknown) => cause)
+
+    expect(error).toMatchObject({
+      category: ChannelErrorCategory.PAYLOAD_INVALID,
+    })
+    expect(mocks.sendTelegramMessage).not.toHaveBeenCalled()
+    expect(mocks.sendTelegramRichMessage).not.toHaveBeenCalled()
+  })
+})

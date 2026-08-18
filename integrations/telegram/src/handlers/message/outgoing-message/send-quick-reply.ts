@@ -5,7 +5,15 @@ import type {
   TelegramAuthValue,
   TelegramSendMessageRequest,
 } from "../../../schema"
-import { buildInlineKeyboard } from "./send-button"
+import {
+  buildInlineButton,
+  buildInlineKeyboardFromButtons,
+  buildReplyKeyboardFromButtons,
+} from "./send-button"
+import {
+  buildTelegramTextPayload,
+  getTelegramOptions,
+} from "./telegram-options"
 
 export function* convertFlowStepQuickReply(
   props: Parameters<
@@ -16,20 +24,20 @@ export function* convertFlowStepQuickReply(
     data: { step, contact },
   } = props
 
-  const chatId = contact.sourceId
-  if (!chatId) {
-    return
-  }
+  const buttons = step.buttons.map((button) =>
+    buildInlineButton({ flowId: props.data.flowId, button }),
+  )
+  const options = getTelegramOptions(step)
+  const replyMarkup =
+    options?.keyboardMode === "reply"
+      ? buildReplyKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)
+      : buildInlineKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)
 
-  const keyboard = buildInlineKeyboard({
-    flowId: props.data.flowId,
-    buttons: step.buttons,
-    buttonsPerRow: MAX_INLINE_BUTTONS_PER_ROW,
-  })
-
-  yield {
-    chat_id: chatId,
+  yield buildTelegramTextPayload({
+    chatId: contact.sourceId,
     text: step.message,
-    reply_markup: keyboard,
-  }
+    options,
+    replyMarkup,
+    includeReplyMarkup: true,
+  }) as TelegramSendMessageRequest
 }

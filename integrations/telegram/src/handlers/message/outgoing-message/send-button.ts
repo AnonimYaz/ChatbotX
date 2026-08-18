@@ -10,22 +10,53 @@ import type {
   TelegramInlineKeyboardMarkup,
 } from "../../../schema"
 
+type TelegramButtonAppearance = {
+  icon_custom_emoji_id?: TelegramInlineKeyboardButton["icon_custom_emoji_id"]
+  style?: TelegramInlineKeyboardButton["style"]
+}
+
+type TelegramButtonCarrier = {
+  telegram?: {
+    iconCustomEmojiId?: string
+    style?: TelegramInlineKeyboardButton["style"]
+  }
+}
+
+export type TelegramReplyKeyboardMarkup = {
+  keyboard: Array<Array<{ text: string } & TelegramButtonAppearance>>
+  one_time_keyboard: true
+  resize_keyboard: true
+}
+
+const getButtonAppearance = (button: unknown): TelegramButtonAppearance => {
+  const telegram = (button as TelegramButtonCarrier).telegram
+  return {
+    ...(telegram?.iconCustomEmojiId
+      ? { icon_custom_emoji_id: telegram.iconCustomEmojiId }
+      : {}),
+    ...(telegram?.style ? { style: telegram.style } : {}),
+  }
+}
+
 export const buildInlineButton = (props: {
   flowId: string
   button: ButtonStepProps
 }): TelegramInlineKeyboardButton => {
   const { flowId, button } = props
+  const appearance = getButtonAppearance(button)
 
   switch (button.buttonType) {
     case buttonTypes.enum.openWebsite:
       return {
         text: button.label,
         url: button.beforeStep.url,
+        ...appearance,
       }
     default:
       return {
         text: button.label,
         callback_data: encodeButtonPayload({ flowId, buttonId: button.id }),
+        ...appearance,
       }
   }
 }
@@ -48,14 +79,42 @@ export const buildInlineKeyboard = (props: {
 
 export const buildCanonicalInlineButton = (
   button: MessageButtonTemplate,
-): TelegramInlineKeyboardButton =>
-  button.buttonType === "url"
-    ? { text: button.label, url: button.url }
-    : { text: button.label, callback_data: button.postback }
+): TelegramInlineKeyboardButton => {
+  const appearance = getButtonAppearance(button)
+  return button.buttonType === "url"
+    ? { text: button.label, url: button.url, ...appearance }
+    : {
+        text: button.label,
+        callback_data: button.postback,
+        ...appearance,
+      }
+}
 
 export const buildInlineKeyboardFromButtons = (
   buttons: TelegramInlineKeyboardButton[],
   buttonsPerRow = 3,
 ): TelegramInlineKeyboardMarkup => ({
   inline_keyboard: chunk(buttons, buttonsPerRow),
+})
+
+export const buildReplyKeyboardFromButtons = (
+  buttons: TelegramInlineKeyboardButton[],
+  buttonsPerRow = 3,
+): TelegramReplyKeyboardMarkup => ({
+  keyboard: chunk(
+    buttons.map((button) => {
+      const styledButton = button as TelegramInlineKeyboardButton &
+        TelegramButtonAppearance
+      return {
+        text: styledButton.text,
+        ...(styledButton.icon_custom_emoji_id
+          ? { icon_custom_emoji_id: styledButton.icon_custom_emoji_id }
+          : {}),
+        ...(styledButton.style ? { style: styledButton.style } : {}),
+      }
+    }),
+    buttonsPerRow,
+  ),
+  resize_keyboard: true,
+  one_time_keyboard: true,
 })

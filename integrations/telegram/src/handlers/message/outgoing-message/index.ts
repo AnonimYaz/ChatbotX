@@ -14,10 +14,13 @@ import {
   type SendFlowStepProps,
 } from "@chatbotx.io/sdk"
 import {
+  sendTelegramAnimation,
   sendTelegramAudio,
   sendTelegramDocument,
   sendTelegramMessage,
   sendTelegramPhoto,
+  sendTelegramRichMessage,
+  sendTelegramRichMessageDraft,
   sendTelegramVideo,
 } from "../../../apis/bot"
 import { MAX_INLINE_BUTTONS_PER_ROW } from "../../../constants"
@@ -32,11 +35,76 @@ import {
 } from "./send-attachment"
 import {
   buildCanonicalInlineButton,
+  buildInlineButton,
   buildInlineKeyboardFromButtons,
+  buildReplyKeyboardFromButtons,
 } from "./send-button"
 import { convertFlowStepCarousel } from "./send-carousel"
 import { convertFlowStepQuickReply } from "./send-quick-reply"
 import { convertFlowStepText } from "./send-text"
+import {
+  buildTelegramMediaPayload,
+  buildTelegramRichDrafts,
+  buildTelegramRichMessagePayload,
+  buildTelegramTextPayload,
+  getTelegramOptions,
+  isGifAttachment,
+  type TelegramOutgoingOptions,
+} from "./telegram-options"
+
+type TelegramReplyMarkup =
+  | ReturnType<typeof buildInlineKeyboardFromButtons>
+  | ReturnType<typeof buildReplyKeyboardFromButtons>
+  | undefined
+
+const wait = async (durationMs: number): Promise<void> => {
+  await new Promise<void>((resolve) => {
+    setTimeout(resolve, durationMs)
+  })
+}
+
+const sendRichOutput = async (props: {
+  auth: TelegramAuthValue
+  chatId: string
+  includeReplyMarkup: boolean
+  options: TelegramOutgoingOptions
+  replyMarkup: TelegramReplyMarkup
+}): Promise<number> => {
+  const { auth, chatId, includeReplyMarkup, options, replyMarkup } = props
+  const drafts = buildTelegramRichDrafts(chatId, options)
+
+  for (const [index, payload] of drafts.payloads.entries()) {
+    await sendTelegramRichMessageDraft(
+      auth,
+      payload as Parameters<typeof sendTelegramRichMessageDraft>[1],
+    )
+    if (drafts.intervalMs > 0 && index < drafts.payloads.length - 1) {
+      await wait(drafts.intervalMs)
+    }
+  }
+
+  return await sendTelegramRichMessage(
+    auth,
+    buildTelegramRichMessagePayload({
+      chatId,
+      options,
+      replyMarkup,
+      includeReplyMarkup,
+    }) as Parameters<typeof sendTelegramRichMessage>[1],
+  )
+}
+
+const buildKeyboard = (
+  buttons: ReturnType<typeof buildCanonicalInlineButton>[],
+  options?: TelegramOutgoingOptions,
+): TelegramReplyMarkup => {
+  if (buttons.length === 0) {
+    return
+  }
+  return options?.keyboardMode === "reply"
+    ? buildReplyKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)
+    : buildInlineKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)
+}
 
 export const sendMessage: MessageHandlers<TelegramAuthValue>["sendMessage"] =
   async (props) => {
@@ -48,63 +116,106 @@ export const sendMessage: MessageHandlers<TelegramAuthValue>["sendMessage"] =
     const messageIds: string[] = []
 
     try {
+      const options = getTelegramOptions(message.contentAttributes)
+      const buttons = (quickReplies ?? []).map(buildCanonicalInlineButton)
+      const replyMarkup = buildKeyboard(buttons, options)
+
       if (message.contentType === contentTypes.enum.text) {
-        if (message.text) {
-          const messageId = await sendTelegramMessage(ctx.auth, {
-            chat_id: contact.sourceId,
-            text: message.text,
-            reply_markup:
-              quickReplies && quickReplies.length > 0
-                ? buildInlineKeyboardFromButtons(
-                    quickReplies.map(buildCanonicalInlineButton),
-                    MAX_INLINE_BUTTONS_PER_ROW,
-                  )
-                : undefined,
+        if (options?.richMessage) {
+          const messageId = await sendRichOutput({
+            auth: ctx.auth,
+            chatId: contact.sourceId,
+            options,
+            replyMarkup,
+            includeReplyMarkup: buttons.length > 0,
           })
+          messageIds.push(String(messageId))
+        } else if (message.text || options?.html !== undefined) {
+          const messageId = await sendTelegramMessage(
+            ctx.auth,
+            buildTelegramTextPayload({
+              chatId: contact.sourceId,
+              text: message.text ?? "",
+              options,
+              replyMarkup,
+              includeReplyMarkup: true,
+            }) as Parameters<typeof sendTelegramMessage>[1],
+          )
           messageIds.push(String(messageId))
         }
 
-        for (const attachment of message.attachments ?? []) {
-          switch (attachment.fileType) {
-            case "image": {
-              const messageId = await sendTelegramPhoto(ctx.auth, {
-                chat_id: contact.sourceId,
-                photo: attachment.url as string,
-              })
-              messageIds.push(String(messageId))
-              break
-            }
-            case "video": {
-              const messageId = await sendTelegramVideo(ctx.auth, {
-                chat_id: contact.sourceId,
-                video: attachment.url as string,
-              })
-              messageIds.push(String(messageId))
-              break
-            }
-            case "audio": {
-              const messageId = await sendTelegramAudio(ctx.auth, {
-                chat_id: contact.sourceId,
-                audio: attachment.url as string,
-              })
-              messageIds.push(String(messageId))
-              break
-            }
-            default: {
-              const messageId = await sendTelegramDocument(ctx.auth, {
-                chat_id: contact.sourceId,
-                document: attachment.url as string,
-              })
-              messageIds.push(String(messageId))
-              break
+        for (const [index, attachment] of (
+          message.attachments ?? []
+        ).entries()) {
+          const url = attachment.url as string
+          const commonPayload = {
+            chatId: contact.sourceId,
+            url,
+            options,
+            includeCaption: index === 0,
+          }
+          let messageId: number
+
+          if (isGifAttachment(attachment)) {
+            messageId = await sendTelegramAnimation(
+              ctx.auth,
+              buildTelegramMediaPayload({
+                ...commonPayload,
+                kind: "animation",
+              }) as Parameters<typeof sendTelegramAnimation>[1],
+            )
+          } else {
+            switch (attachment.fileType) {
+              case "image":
+                messageId = await sendTelegramPhoto(
+                  ctx.auth,
+                  buildTelegramMediaPayload({
+                    ...commonPayload,
+                    kind: "photo",
+                  }) as Parameters<typeof sendTelegramPhoto>[1],
+                )
+                break
+              case "video":
+                messageId = await sendTelegramVideo(
+                  ctx.auth,
+                  buildTelegramMediaPayload({
+                    ...commonPayload,
+                    kind: "video",
+                  }) as Parameters<typeof sendTelegramVideo>[1],
+                )
+                break
+              case "audio":
+                messageId = await sendTelegramAudio(
+                  ctx.auth,
+                  buildTelegramMediaPayload({
+                    ...commonPayload,
+                    kind: "audio",
+                  }) as Parameters<typeof sendTelegramAudio>[1],
+                )
+                break
+              default:
+                messageId = await sendTelegramDocument(
+                  ctx.auth,
+                  buildTelegramMediaPayload({
+                    ...commonPayload,
+                    kind: "document",
+                  }) as Parameters<typeof sendTelegramDocument>[1],
+                )
+                break
             }
           }
+
+          messageIds.push(String(messageId))
         }
       } else {
-        const messageId = await sendTelegramMessage(ctx.auth, {
-          chat_id: contact.sourceId,
-          text: message.text ?? "not handled yet",
-        })
+        const messageId = await sendTelegramMessage(
+          ctx.auth,
+          buildTelegramTextPayload({
+            chatId: contact.sourceId,
+            text: message.text ?? "not handled yet",
+            options,
+          }) as Parameters<typeof sendTelegramMessage>[1],
+        )
         messageIds.push(String(messageId))
       }
     } catch (error) {
@@ -129,16 +240,36 @@ export const sendFlowStep: MessageHandlers<TelegramAuthValue>["sendFlowStep"] =
     try {
       switch (step.stepType) {
         case stepTypes.enum.sendText: {
-          for (const payload of convertFlowStepText(
-            props as Parameters<
-              MessageHandlers<
-                TelegramAuthValue,
-                SendTextStepSchema
-              >["sendFlowStep"]
-            >[0],
-          )) {
-            const messageId = await sendTelegramMessage(ctx.auth, payload)
+          const options = getTelegramOptions(step)
+          if (options?.richMessage) {
+            const buttons = [
+              ...step.buttons.map((button) =>
+                buildInlineButton({ flowId: props.data.flowId, button }),
+              ),
+              ...(props.data.quickReplies ?? []).map(
+                buildCanonicalInlineButton,
+              ),
+            ]
+            const messageId = await sendRichOutput({
+              auth: ctx.auth,
+              chatId: props.data.contact.sourceId,
+              options,
+              replyMarkup: buildKeyboard(buttons, options),
+              includeReplyMarkup: buttons.length > 0,
+            })
             messageIds.push(String(messageId))
+          } else {
+            for (const payload of convertFlowStepText(
+              props as Parameters<
+                MessageHandlers<
+                  TelegramAuthValue,
+                  SendTextStepSchema
+                >["sendFlowStep"]
+              >[0],
+            )) {
+              const messageId = await sendTelegramMessage(ctx.auth, payload)
+              messageIds.push(String(messageId))
+            }
           }
           break
         }
@@ -200,17 +331,21 @@ export const sendFlowStep: MessageHandlers<TelegramAuthValue>["sendFlowStep"] =
         }
         case stepTypes.enum.sendGif: {
           if ("url" in step) {
-            const messageId = await sendTelegramDocument(ctx.auth, {
-              chat_id: props.data.contact.sourceId,
-              document: step.url as string,
-              reply_markup:
-                props.data.quickReplies && props.data.quickReplies.length > 0
-                  ? buildInlineKeyboardFromButtons(
-                      props.data.quickReplies.map(buildCanonicalInlineButton),
-                      MAX_INLINE_BUTTONS_PER_ROW,
-                    )
-                  : undefined,
-            })
+            const options = getTelegramOptions(step)
+            const buttons = (props.data.quickReplies ?? []).map(
+              buildCanonicalInlineButton,
+            )
+            const messageId = await sendTelegramAnimation(
+              ctx.auth,
+              buildTelegramMediaPayload({
+                chatId: props.data.contact.sourceId,
+                kind: "animation",
+                url: step.url as string,
+                options,
+                replyMarkup: buildKeyboard(buttons, options),
+                includeReplyMarkup: buttons.length > 0,
+              }) as Parameters<typeof sendTelegramAnimation>[1],
+            )
             messageIds.push(String(messageId))
           }
           break

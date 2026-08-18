@@ -9,7 +9,12 @@ import {
   buildCanonicalInlineButton,
   buildInlineButton,
   buildInlineKeyboardFromButtons,
+  buildReplyKeyboardFromButtons,
 } from "./send-button"
+import {
+  buildTelegramTextPayload,
+  getTelegramOptions,
+} from "./telegram-options"
 
 export function* convertFlowStepText(
   props: Parameters<
@@ -25,20 +30,17 @@ export function* convertFlowStepText(
     ),
     ...(props.data.quickReplies ?? []).map(buildCanonicalInlineButton),
   ]
+  const options = getTelegramOptions(step)
+  const replyMarkup =
+    options?.keyboardMode === "reply"
+      ? buildReplyKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)
+      : buildInlineKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)
 
-  if (buttons.length === 0) {
-    yield { chat_id: contact.sourceId, text: step.text }
-    return
-  }
-
-  const keyboard = buildInlineKeyboardFromButtons(
-    buttons,
-    MAX_INLINE_BUTTONS_PER_ROW,
-  )
-
-  yield {
-    chat_id: contact.sourceId,
+  yield buildTelegramTextPayload({
+    chatId: contact.sourceId,
     text: step.text,
-    reply_markup: keyboard,
-  }
+    options,
+    replyMarkup,
+    includeReplyMarkup: buttons.length > 0,
+  }) as TelegramSendMessageRequest
 }

@@ -5,7 +5,16 @@ import type {
   TelegramSendMessageRequest,
   TelegramSendPhotoRequest,
 } from "../../../schema"
-import { buildInlineKeyboard } from "./send-button"
+import {
+  buildInlineButton,
+  buildInlineKeyboardFromButtons,
+  buildReplyKeyboardFromButtons,
+} from "./send-button"
+import {
+  buildTelegramMediaPayload,
+  buildTelegramTextPayload,
+  getTelegramOptions,
+} from "./telegram-options"
 
 export function* convertFlowStepCarousel(
   props: Parameters<
@@ -28,32 +37,44 @@ export function* convertFlowStepCarousel(
     ]
       .filter(Boolean)
       .join("\n")
-
     const imageUrl = "image" in card ? card.image?.url : undefined
-
-    const hasButtons = "buttons" in card && card.buttons.length > 0
-    const replyMarkup = hasButtons
-      ? buildInlineKeyboard({
-          flowId: props.data.flowId,
-          buttons: card.buttons,
-        })
-      : undefined
+    const buttons =
+      "buttons" in card
+        ? card.buttons.map((button) =>
+            buildInlineButton({ flowId: props.data.flowId, button }),
+          )
+        : []
+    const options = getTelegramOptions(card)
+    let replyMarkup:
+      | ReturnType<typeof buildInlineKeyboardFromButtons>
+      | ReturnType<typeof buildReplyKeyboardFromButtons>
+      | undefined
+    if (buttons.length > 0) {
+      replyMarkup =
+        options?.keyboardMode === "reply"
+          ? buildReplyKeyboardFromButtons(buttons)
+          : buildInlineKeyboardFromButtons(buttons)
+    }
 
     if (imageUrl) {
-      yield {
-        chat_id: chatId,
-        photo: imageUrl,
-        caption: text || undefined,
-        parse_mode: "HTML",
-        reply_markup: replyMarkup,
-      }
-    } else if (text) {
-      yield {
-        chat_id: chatId,
+      yield buildTelegramMediaPayload({
+        chatId,
+        kind: "photo",
+        url: imageUrl,
+        options,
+        fallbackCaption: text || undefined,
+        fallbackParseMode: "HTML",
+        replyMarkup,
+        includeReplyMarkup: true,
+      }) as TelegramSendPhotoRequest
+    } else if (text || options?.html !== undefined) {
+      yield buildTelegramTextPayload({
+        chatId,
         text,
-        parse_mode: "HTML",
-        reply_markup: replyMarkup,
-      }
+        options,
+        replyMarkup,
+        includeReplyMarkup: true,
+      }) as TelegramSendMessageRequest
     }
   }
 }

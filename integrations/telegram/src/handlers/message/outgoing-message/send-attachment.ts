@@ -17,7 +17,38 @@ import {
   buildCanonicalInlineButton,
   buildInlineButton,
   buildInlineKeyboardFromButtons,
+  buildReplyKeyboardFromButtons,
 } from "./send-button"
+import {
+  buildTelegramMediaPayload,
+  getTelegramOptions,
+  type TelegramOutgoingOptions,
+} from "./telegram-options"
+
+const buildButtons = (
+  props: Parameters<
+    MessageHandlers<
+      TelegramAuthValue,
+      | SendAudioStepSchema
+      | SendFileStepSchema
+      | SendImageStepSchema
+      | SendVideoStepSchema
+    >["sendFlowStep"]
+  >[0],
+) => [
+  ...props.data.step.buttons.map((button) =>
+    buildInlineButton({ flowId: props.data.flowId, button }),
+  ),
+  ...(props.data.quickReplies ?? []).map(buildCanonicalInlineButton),
+]
+
+const buildReplyMarkup = (
+  buttons: ReturnType<typeof buildButtons>,
+  options?: TelegramOutgoingOptions,
+) =>
+  options?.keyboardMode === "reply"
+    ? buildReplyKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)
+    : buildInlineKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)
 
 export function* convertFlowStepImage(
   props: Parameters<
@@ -25,33 +56,23 @@ export function* convertFlowStepImage(
   >[0],
 ): Generator<TelegramSendPhotoRequest> {
   const {
-    data: { step, contact, flowId },
+    data: { step, contact },
   } = props
-
   const chatId = contact.sourceId
   if (!chatId) {
     return
   }
-  const buttons = [
-    ...step.buttons.map((button) => buildInlineButton({ flowId, button })),
-    ...(props.data.quickReplies ?? []).map(buildCanonicalInlineButton),
-  ]
 
-  if (buttons.length === 0) {
-    yield { chat_id: chatId, photo: step.url }
-    return
-  }
-
-  const keyboard = buildInlineKeyboardFromButtons(
-    buttons,
-    MAX_INLINE_BUTTONS_PER_ROW,
-  )
-
-  yield {
-    chat_id: chatId,
-    photo: step.url,
-    reply_markup: keyboard,
-  }
+  const options = getTelegramOptions(step)
+  const buttons = buildButtons(props)
+  yield buildTelegramMediaPayload({
+    chatId,
+    kind: "photo",
+    url: step.url,
+    options,
+    replyMarkup: buildReplyMarkup(buttons, options),
+    includeReplyMarkup: buttons.length > 0,
+  }) as TelegramSendPhotoRequest
 }
 
 export function* convertFlowStepVideo(
@@ -60,28 +81,24 @@ export function* convertFlowStepVideo(
   >[0],
 ): Generator<TelegramSendVideoRequest> {
   const {
-    data: { step, contact, flowId },
+    data: { step, contact },
   } = props
-
   const chatId = contact.sourceId
   if (!chatId) {
     return
   }
-  const buttons = [
-    ...step.buttons.map((button) => buildInlineButton({ flowId, button })),
-    ...(props.data.quickReplies ?? []).map(buildCanonicalInlineButton),
-  ]
 
-  const keyboard =
-    buttons.length > 0
-      ? buildInlineKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)
-      : undefined
-
-  yield {
-    chat_id: chatId,
-    video: step.url,
-    reply_markup: keyboard,
-  }
+  const options = getTelegramOptions(step)
+  const buttons = buildButtons(props)
+  yield buildTelegramMediaPayload({
+    chatId,
+    kind: "video",
+    url: step.url,
+    options,
+    replyMarkup:
+      buttons.length > 0 ? buildReplyMarkup(buttons, options) : undefined,
+    includeReplyMarkup: true,
+  }) as TelegramSendVideoRequest
 }
 
 export function* convertFlowStepAudio(
@@ -90,33 +107,23 @@ export function* convertFlowStepAudio(
   >[0],
 ): Generator<TelegramSendAudioRequest> {
   const {
-    data: { step, contact, flowId },
+    data: { step, contact },
   } = props
-
   const chatId = contact.sourceId
   if (!chatId) {
     return
   }
-  const buttons = [
-    ...step.buttons.map((button) => buildInlineButton({ flowId, button })),
-    ...(props.data.quickReplies ?? []).map(buildCanonicalInlineButton),
-  ]
 
-  if (buttons.length === 0) {
-    yield { chat_id: chatId, audio: step.url }
-    return
-  }
-
-  const keyboard = buildInlineKeyboardFromButtons(
-    buttons,
-    MAX_INLINE_BUTTONS_PER_ROW,
-  )
-
-  yield {
-    chat_id: chatId,
-    audio: step.url,
-    reply_markup: keyboard,
-  }
+  const options = getTelegramOptions(step)
+  const buttons = buildButtons(props)
+  yield buildTelegramMediaPayload({
+    chatId,
+    kind: "audio",
+    url: step.url,
+    options,
+    replyMarkup: buildReplyMarkup(buttons, options),
+    includeReplyMarkup: buttons.length > 0,
+  }) as TelegramSendAudioRequest
 }
 
 export function* convertFlowStepFile(
@@ -125,31 +132,21 @@ export function* convertFlowStepFile(
   >[0],
 ): Generator<TelegramSendDocumentRequest> {
   const {
-    data: { step, contact, flowId },
+    data: { step, contact },
   } = props
-
   const chatId = contact.sourceId
   if (!chatId) {
     return
   }
-  const buttons = [
-    ...step.buttons.map((button) => buildInlineButton({ flowId, button })),
-    ...(props.data.quickReplies ?? []).map(buildCanonicalInlineButton),
-  ]
 
-  if (buttons.length === 0) {
-    yield { chat_id: chatId, document: step.url }
-    return
-  }
-
-  const keyboard = buildInlineKeyboardFromButtons(
-    buttons,
-    MAX_INLINE_BUTTONS_PER_ROW,
-  )
-
-  yield {
-    chat_id: chatId,
-    document: step.url,
-    reply_markup: keyboard,
-  }
+  const options = getTelegramOptions(step)
+  const buttons = buildButtons(props)
+  yield buildTelegramMediaPayload({
+    chatId,
+    kind: "document",
+    url: step.url,
+    options,
+    replyMarkup: buildReplyMarkup(buttons, options),
+    includeReplyMarkup: buttons.length > 0,
+  }) as TelegramSendDocumentRequest
 }
