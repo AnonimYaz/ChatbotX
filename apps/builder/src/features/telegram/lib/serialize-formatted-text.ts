@@ -1,6 +1,8 @@
 export const TELEGRAM_FORMATTED_TEXT_LIMITS = Object.freeze({
+  maxHtmlCodeUnits: 16_384,
   maxDepth: 32,
   maxNodes: 4096,
+  maxPlainTextCodeUnits: 4096,
   maxTextCodeUnits: 65_536,
 })
 
@@ -65,8 +67,18 @@ const MAX_URL_CODE_UNITS = 2048
 const MAX_OWN_KEY_WORK =
   TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes * (MAX_MARKS_PER_TEXT_NODE * 6 + 32)
 const MAX_ARRAY_INDEX = 4_294_967_294
+const FORMATTED_NODE_KEYS = [
+  "attrs",
+  "content",
+  "marks",
+  "text",
+  "type",
+] as const
+const FORMATTING_MARK_KEYS = ["attrs", "type"] as const
 const ARRAY_INDEX = /^(?:0|[1-9][0-9]{0,9})$/u
 const PERCENT_ENCODED_CONTROL_CHARACTER = /%(?:0[0-9a-f]|1[0-9a-f]|7f)/iu
+const URL_WHITESPACE_OR_BACKSLASH = /[\s\\]/u
+const HTTP_URL_WITH_AUTHORITY = /^https?:\/\//iu
 const TELEGRAM_TIME_FORMAT = /^(?:r|w?D?T?)$/u
 const PREFORMATTED_LANGUAGE = /^[A-Za-z0-9][A-Za-z0-9_+#.-]{0,31}$/u
 const CANONICAL_POSITIVE_INTEGER = /^[1-9][0-9]*$/u
@@ -82,11 +94,61 @@ const containsHtmlControlCharacter = (value: string): boolean => {
   return false
 }
 
+const assertWellFormedUtf16 = (value: string, label: string): void => {
+  for (let index = 0; index < value.length; index += 1) {
+    const codeUnit = value.charCodeAt(index)
+    if (codeUnit >= 0xd8_00 && codeUnit <= 0xdb_ff) {
+      const nextCodeUnit = value.charCodeAt(index + 1)
+      if (
+        index + 1 >= value.length ||
+        nextCodeUnit < 0xdc_00 ||
+        nextCodeUnit > 0xdf_ff
+      ) {
+        throw new TypeError(`${label} must contain well-formed UTF-16`)
+      }
+      index += 1
+    } else if (codeUnit >= 0xdc_00 && codeUnit <= 0xdf_ff) {
+      throw new TypeError(`${label} must contain well-formed UTF-16`)
+    }
+  }
+}
+
 const escapeHtmlText = (value: string): string =>
   value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
 
 const escapeHtmlAttribute = (value: string): string =>
   escapeHtmlText(value).replaceAll('"', "&quot;")
+
+const escapedHtmlTextCodeUnits = (value: string): number => {
+  let length = 0
+  for (let index = 0; index < value.length; index += 1) {
+    const codeUnit = value.charCodeAt(index)
+    if (codeUnit === 0x26) {
+      length += 5
+    } else if (codeUnit === 0x3c || codeUnit === 0x3e) {
+      length += 4
+    } else {
+      length += 1
+    }
+  }
+  return length
+}
+
+const assertOutputCodeUnits = (
+  htmlCodeUnits: number,
+  plainTextCodeUnits: number,
+): void => {
+  if (htmlCodeUnits > TELEGRAM_FORMATTED_TEXT_LIMITS.maxHtmlCodeUnits) {
+    throw new RangeError("Formatted HTML output exceeds the allowed length")
+  }
+  if (
+    plainTextCodeUnits > TELEGRAM_FORMATTED_TEXT_LIMITS.maxPlainTextCodeUnits
+  ) {
+    throw new RangeError(
+      "Formatted plain-text output exceeds the allowed length",
+    )
+  }
+}
 
 const failUnsafeInspection = (label: string): never => {
   throw new TypeError(`${label} could not be inspected as safe data`)
@@ -115,8 +177,6 @@ const readOwnKeys = (
   maxKeys: number,
   state: SerializationState,
 ): readonly (string | symbol)[] => {
-  claimSourceObject(value, state)
-
   let keys: readonly (string | symbol)[]
   try {
     keys = Reflect.ownKeys(value)
@@ -161,55 +221,69 @@ const readOwnDescriptor = (
   return descriptor
 }
 
-const canonicalObjectKeys = (
-  keys: readonly (string | symbol)[],
-  label: string,
-): readonly string[] => {
-  const result: string[] = []
-  for (const key of keys) {
-    if (typeof key === "symbol") {
-      throw new TypeError(`${label} must not contain symbol properties`)
-    }
-    if (key.length > MAX_PROPERTY_NAME_CODE_UNITS) {
-      throw new TypeError(`${label} contains an invalid property name`)
-    }
-    result.push(key)
-  }
-  return result
-}
-
 const readDataProperties = (
   value: unknown,
   label: string,
   state: SerializationState,
+  expectedKeys: readonly string[],
 ): DataProperties => {
   if (typeof value !== "object" || value === null) {
     throw new TypeError(`${label} must be a plain data object`)
   }
 
-  const keys = readOwnKeys(
-    value,
-    label,
-    TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes,
-    state,
-  )
+  claimSourceObject(value, state)
   if (
     readArrayBrand(value, label) ||
     readPrototype(value, label) !== Object.prototype
   ) {
     throw new TypeError(`${label} must be a plain data object`)
   }
-  const canonicalKeys = canonicalObjectKeys(keys, label)
 
   const properties = new Map<string, unknown>()
-  for (const key of canonicalKeys) {
-    const descriptor = readOwnDescriptor(value, key, label)
+  for (const key of expectedKeys) {
+    let descriptor: PropertyDescriptor | undefined
+    try {
+      descriptor = Object.getOwnPropertyDescriptor(value, key)
+    } catch {
+      return failUnsafeInspection(label)
+    }
+    if (!descriptor) {
+      continue
+    }
     if (!("value" in descriptor && descriptor.enumerable)) {
       throw new TypeError(
         `${label} properties must be enumerable data properties`,
       )
     }
     properties.set(key, descriptor.value)
+  }
+
+  const keys = readOwnKeys(value, label, expectedKeys.length, state)
+  let keyCount = 0
+  for (const key of keys) {
+    keyCount += 1
+    if (keyCount > expectedKeys.length) {
+      throw new RangeError(
+        `${label} own-property work exceeds the allowed limit`,
+      )
+    }
+    if (typeof key === "symbol") {
+      throw new TypeError(`${label} must not contain symbol properties`)
+    }
+    if (
+      key.length > MAX_PROPERTY_NAME_CODE_UNITS ||
+      key === "__proto__" ||
+      key === "constructor" ||
+      key === "prototype"
+    ) {
+      throw new TypeError(`${label} contains an invalid property name`)
+    }
+    if (!properties.has(key)) {
+      throw new TypeError(`${label} contains an unsupported property`)
+    }
+  }
+  if (keyCount !== properties.size) {
+    return failUnsafeInspection(label)
   }
   return properties
 }
@@ -245,14 +319,11 @@ const readDenseArray = (
     throw new TypeError(`${label} must be a dense array`)
   }
 
-  const keys = readOwnKeys(value, label, maxLength + 1, state)
+  claimSourceObject(value, state)
   if (!readArrayBrand(value, label)) {
     throw new TypeError(`${label} must be a dense array`)
   }
 
-  if (keys.length > remainingLengthAllowance + 1) {
-    throw new RangeError(allowanceErrorMessage)
-  }
   if (readPrototype(value, label) !== Array.prototype) {
     throw new TypeError(`${label} must be a dense array`)
   }
@@ -274,6 +345,8 @@ const readDenseArray = (
   if (length > remainingLengthAllowance) {
     throw new RangeError(allowanceErrorMessage)
   }
+
+  const keys = readOwnKeys(value, label, length + 1, state)
   if (keys.length !== length + 1) {
     throw new TypeError(`${label} must only contain dense array entries`)
   }
@@ -316,6 +389,7 @@ const requiredString = (
   if (typeof value !== "string") {
     throw new TypeError(`${label} ${key} must be a string`)
   }
+  assertWellFormedUtf16(value, `${label} ${key}`)
   return value
 }
 
@@ -352,6 +426,9 @@ const assertCanonicalSigned64BitId = (
   value: unknown,
   label: string,
 ): string => {
+  if (typeof value === "string") {
+    assertWellFormedUtf16(value, label)
+  }
   if (
     typeof value !== "string" ||
     value.length > MAX_SIGNED_64_BIT_INTEGER_DIGITS ||
@@ -373,10 +450,14 @@ const assertCanonicalSigned64BitId = (
 }
 
 const assertSafeLinkTarget = (value: unknown): string => {
+  if (typeof value === "string") {
+    assertWellFormedUtf16(value, "Link target")
+  }
   if (
     typeof value !== "string" ||
     value.length === 0 ||
     value.length > MAX_URL_CODE_UNITS ||
+    URL_WHITESPACE_OR_BACKSLASH.test(value) ||
     containsHtmlControlCharacter(value) ||
     PERCENT_ENCODED_CONTROL_CHARACTER.test(value)
   ) {
@@ -390,6 +471,10 @@ const assertSafeLinkTarget = (value: unknown): string => {
     }
     assertCanonicalSigned64BitId(match[1], "Telegram user ID")
     return value
+  }
+
+  if (!HTTP_URL_WITH_AUTHORITY.test(value)) {
+    throw new TypeError("Link target must use an explicit URL authority")
   }
 
   let parsed: URL
@@ -406,7 +491,10 @@ const assertSafeLinkTarget = (value: unknown): string => {
   ) {
     throw new TypeError("Link target uses an unsupported or unsafe URL")
   }
-  return value
+  if (parsed.href.length > MAX_URL_CODE_UNITS) {
+    throw new TypeError("Link target must be a safe URL")
+  }
+  return parsed.href
 }
 
 const assertLocalizedTime = (
@@ -421,6 +509,9 @@ const assertLocalizedTime = (
   )
   const format = properties.get("format")
   const unix = properties.get("unix")
+  if (typeof format === "string") {
+    assertWellFormedUtf16(format, "Localized time format")
+  }
   if (
     typeof format !== "string" ||
     format.length === 0 ||
@@ -442,6 +533,7 @@ const parseMark = (value: unknown, state: SerializationState): ParsedMark => {
     value,
     "Telegram formatting mark",
     state,
+    FORMATTING_MARK_KEYS,
   )
   const type = requiredString(properties, "type", "Telegram formatting mark")
 
@@ -479,6 +571,7 @@ const parseMark = (value: unknown, state: SerializationState): ParsedMark => {
         properties.get("attrs"),
         "Link mark attrs",
         state,
+        ["href"],
       )
       assertExactProperties(attrs, ["href"], ["href"], "Link mark attrs")
       const href = assertSafeLinkTarget(attrs.get("href"))
@@ -499,6 +592,7 @@ const parseMark = (value: unknown, state: SerializationState): ParsedMark => {
         properties.get("attrs"),
         "Text mention attrs",
         state,
+        ["userId"],
       )
       assertExactProperties(attrs, ["userId"], ["userId"], "Text mention attrs")
       const userId = assertCanonicalSigned64BitId(
@@ -522,6 +616,7 @@ const parseMark = (value: unknown, state: SerializationState): ParsedMark => {
         properties.get("attrs"),
         "Custom emoji attrs",
         state,
+        ["emojiId"],
       )
       assertExactProperties(
         attrs,
@@ -550,6 +645,7 @@ const parseMark = (value: unknown, state: SerializationState): ParsedMark => {
         properties.get("attrs"),
         "Localized time attrs",
         state,
+        ["format", "unix"],
       )
       const { format, unix } = assertLocalizedTime(
         attrs,
@@ -578,7 +674,7 @@ const serializeTextNode = (
   )
   const text = requiredString(properties, "text", "Text node")
   addTextWork(text, state)
-  let html = escapeHtmlText(text)
+  let parsedMarks: ParsedMark[] = []
 
   if (properties.has("marks")) {
     const marks = readDenseArray(
@@ -587,7 +683,7 @@ const serializeTextNode = (
       MAX_MARKS_PER_TEXT_NODE,
       state,
     )
-    const parsedMarks: ParsedMark[] = []
+    parsedMarks = []
     for (const mark of marks) {
       parsedMarks.push(parseMark(mark, state))
     }
@@ -608,11 +704,18 @@ const serializeTextNode = (
         "The code mark is not compatible with nested formatting",
       )
     }
+  }
 
-    for (let index = parsedMarks.length - 1; index >= 0; index -= 1) {
-      const mark = parsedMarks[index]
-      html = `${mark.openTag}${html}${mark.closeTag}`
-    }
+  let htmlCodeUnits = escapedHtmlTextCodeUnits(text)
+  for (const mark of parsedMarks) {
+    htmlCodeUnits += mark.openTag.length + mark.closeTag.length
+  }
+  assertOutputCodeUnits(htmlCodeUnits, text.length)
+
+  let html = escapeHtmlText(text)
+  for (let index = parsedMarks.length - 1; index >= 0; index -= 1) {
+    const mark = parsedMarks[index]
+    html = `${mark.openTag}${html}${mark.closeTag}`
   }
 
   return { html, plainText: text }
@@ -632,6 +735,7 @@ const serializeCustomEmojiNode = (
     properties.get("attrs"),
     "Custom emoji node attrs",
     state,
+    ["emojiId", "fallback"],
   )
   assertExactProperties(
     attrs,
@@ -645,8 +749,14 @@ const serializeCustomEmojiNode = (
   )
   const fallback = requiredString(attrs, "fallback", "Custom emoji node attrs")
   addTextWork(fallback, state)
+  const openTag = `<tg-emoji emoji-id="${emojiId}">`
+  const closeTag = "</tg-emoji>"
+  assertOutputCodeUnits(
+    openTag.length + escapedHtmlTextCodeUnits(fallback) + closeTag.length,
+    fallback.length,
+  )
   return {
-    html: `<tg-emoji emoji-id="${emojiId}">${escapeHtmlText(fallback)}</tg-emoji>`,
+    html: `${openTag}${escapeHtmlText(fallback)}${closeTag}`,
     plainText: fallback,
   }
 }
@@ -665,6 +775,7 @@ const serializeLocalizedTimeNode = (
     properties.get("attrs"),
     "Localized time node attrs",
     state,
+    ["fallback", "format", "unix"],
   )
   assertExactProperties(
     attrs,
@@ -686,8 +797,14 @@ const serializeLocalizedTimeNode = (
     "Localized time node attrs",
   )
   addTextWork(fallback, state)
+  const openTag = `<tg-time unix="${unix}" format="${format}">`
+  const closeTag = "</tg-time>"
+  assertOutputCodeUnits(
+    openTag.length + escapedHtmlTextCodeUnits(fallback) + closeTag.length,
+    fallback.length,
+  )
   return {
-    html: `<tg-time unix="${unix}" format="${format}">${escapeHtmlText(fallback)}</tg-time>`,
+    html: `${openTag}${escapeHtmlText(fallback)}${closeTag}`,
     plainText: fallback,
   }
 }
@@ -703,6 +820,37 @@ const assembleFragment = (
 
   let html = ""
   let plainText = ""
+  let htmlCodeUnits = 0
+  let plainTextCodeUnits = 0
+  for (let index = firstChildIndex; index < fragments.length; index += 1) {
+    if (index > firstChildIndex) {
+      htmlCodeUnits += assembly.separator.length
+      plainTextCodeUnits += assembly.separator.length
+    }
+    htmlCodeUnits += fragments[index].html.length
+    plainTextCodeUnits += fragments[index].plainText.length
+  }
+
+  if (assembly.kind === "codeBlock") {
+    htmlCodeUnits = 0
+    for (let index = firstChildIndex; index < fragments.length; index += 1) {
+      if (index > firstChildIndex) {
+        htmlCodeUnits += escapedHtmlTextCodeUnits(assembly.separator)
+      }
+      htmlCodeUnits += escapedHtmlTextCodeUnits(fragments[index].plainText)
+    }
+    htmlCodeUnits +=
+      typeof assembly.option === "string"
+        ? `<pre><code class="language-${assembly.option}"></code></pre>`.length
+        : "<pre></pre>".length
+  } else if (assembly.kind === "blockquote") {
+    htmlCodeUnits +=
+      assembly.option === true
+        ? "<blockquote expandable></blockquote>".length
+        : "<blockquote></blockquote>".length
+  }
+  assertOutputCodeUnits(htmlCodeUnits, plainTextCodeUnits)
+
   for (let index = firstChildIndex; index < fragments.length; index += 1) {
     if (index > firstChildIndex) {
       html += assembly.separator
@@ -795,6 +943,7 @@ const serializeWithWorkStack = (
       item.value,
       "Formatted text node",
       state,
+      FORMATTED_NODE_KEYS,
     )
     const type = requiredString(properties, "type", "Formatted text node")
 
@@ -810,6 +959,7 @@ const serializeWithWorkStack = (
       )
       const text = requiredString(properties, "text", "Code block text node")
       addTextWork(text, state)
+      assertOutputCodeUnits(escapedHtmlTextCodeUnits(text), text.length)
       fragments.push({ html: escapeHtmlText(text), plainText: text })
       continue
     }
@@ -911,6 +1061,7 @@ const serializeWithWorkStack = (
           properties.get("attrs"),
           "Code block attrs",
           state,
+          ["language"],
         )
         assertExactProperties(attrs, ["language"], [], "Code block attrs")
         if (attrs.has("language")) {
@@ -953,6 +1104,7 @@ const serializeWithWorkStack = (
           properties.get("attrs"),
           "Blockquote attrs",
           state,
+          ["expandable"],
         )
         assertExactProperties(attrs, ["expandable"], [], "Blockquote attrs")
         if (attrs.has("expandable")) {

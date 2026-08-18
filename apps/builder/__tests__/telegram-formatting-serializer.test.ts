@@ -17,8 +17,11 @@ const LOCALIZED_TIME_ERROR_PATTERN = /localized time|format|Unix/i
 const MARK_ERROR_PATTERN = /mark/i
 const NODE_ERROR_PATTERN = /node/i
 const NODE_WORK_ERROR_PATTERN = /node|work/i
+const OUTPUT_LENGTH_ERROR_PATTERN = /output|html|plain|length/i
 const SYMBOL_PROPERTY_ERROR_PATTERN = /symbol|property|document/i
 const TEXT_WORK_ERROR_PATTERN = /text|work|length/i
+const UTF_16_ERROR_PATTERN = /UTF-16|surrogate/i
+const REPEATED_IDENTITY_ERROR_PATTERN = /repeated object identity/i
 
 const documentWith = (content: unknown[]) => ({ type: "doc", content })
 const paragraphWith = (content: unknown[]) => ({ type: "paragraph", content })
@@ -253,6 +256,23 @@ describe("serializeFormattedText", () => {
     expect(serializeFormattedText(document).html).toBe(html)
   })
 
+  test("emits the canonical href produced by the URL parser", () => {
+    const document = documentWith([
+      paragraphWith([
+        textWith("canonical", [
+          {
+            type: "link",
+            attrs: { href: "HTTPS://EXAMPLE.COM:443/a/../b?q=hello%20world" },
+          },
+        ]),
+      ]),
+    ])
+
+    expect(serializeFormattedText(document).html).toBe(
+      '<a href="https://example.com/b?q=hello%20world">canonical</a>',
+    )
+  })
+
   test("rejects mailto link targets", () => {
     const document = documentWith([
       paragraphWith([
@@ -266,24 +286,81 @@ describe("serializeFormattedText", () => {
   })
 
   test.each([
-    "javascript:alert(1)",
-    "data:text/html,payload",
-    "file:///etc/passwd",
-    "https://user:secret@example.com/private",
-    "https://exa\u0000mple.com",
-    "https://example.com/%00hidden",
-    "https://example.com/line\nbreak",
-    "not a URL",
-    "//example.com/path",
-    "mailto:not-an-address",
-    "tg://user?id=0",
-    "tg://resolve?domain=unsafe&start=payload",
-  ])("rejects dangerous or malformed link target %j", (href) => {
-    const document = documentWith([
-      paragraphWith([textWith("unsafe", [{ type: "link", attrs: { href } }])]),
-    ])
+    [
+      "unsupported schemes",
+      ["javascript:alert(1)", "data:text/html,payload", "file:///etc/passwd"],
+    ],
+    [
+      "credentials and controls",
+      [
+        "https://user:secret@example.com/private",
+        "https://exa\u0000mple.com",
+        "https://example.com/%00hidden",
+        "https://example.com/line\nbreak",
+      ],
+    ],
+    [
+      "relative and malformed targets",
+      ["not a URL", "//example.com/path", "mailto:not-an-address"],
+    ],
+    [
+      "Telegram targets and URL parser differentials",
+      [
+        "tg://user?id=0",
+        "tg://resolve?domain=unsafe&start=payload",
+        " https://example.com/path",
+        "https://example.com/path ",
+        "https:example.com/path",
+        "https:\\example.com\\path",
+      ],
+    ],
+  ])("rejects %s", (_label, hrefs) => {
+    for (const href of hrefs) {
+      const document = documentWith([
+        paragraphWith([
+          textWith("unsafe", [{ type: "link", attrs: { href } }]),
+        ]),
+      ])
 
-    expect(() => serializeFormattedText(document)).toThrow(LINK_ERROR_PATTERN)
+      expect(() => serializeFormattedText(document)).toThrow(LINK_ERROR_PATTERN)
+    }
+  })
+
+  test("rejects unpaired UTF-16 surrogates in every emitted string role", () => {
+    const invalid = "\ud800"
+    const documents = [
+      documentWith([paragraphWith([textWith(invalid)])]),
+      documentWith([
+        paragraphWith([
+          { type: "customEmoji", attrs: { emojiId: "1", fallback: invalid } },
+        ]),
+      ]),
+      documentWith([
+        paragraphWith([
+          textWith("link", [
+            { type: "link", attrs: { href: `https://example.com/${invalid}` } },
+          ]),
+        ]),
+      ]),
+      documentWith([
+        {
+          type: "codeBlock",
+          attrs: { language: `ts${invalid}` },
+          content: [textWith("source")],
+        },
+      ]),
+    ]
+
+    for (const document of documents) {
+      expect(() => serializeFormattedText(document)).toThrow(
+        UTF_16_ERROR_PATTERN,
+      )
+    }
+    expect(() =>
+      serializeFormattedText(
+        documentWith([paragraphWith([textWith("\udc00")])]),
+      ),
+    ).toThrow(UTF_16_ERROR_PATTERN)
   })
 
   test.each([
@@ -441,6 +518,52 @@ describe("serializeFormattedText", () => {
     )
   })
 
+  test("rejects an oversized dense-array length before enumerating keys", () => {
+    let ownKeysCalls = 0
+    const content = new Proxy([], {
+      getOwnPropertyDescriptor: (target, key) =>
+        key === "length"
+          ? {
+              configurable: false,
+              enumerable: false,
+              value: 5000,
+              writable: true,
+            }
+          : Reflect.getOwnPropertyDescriptor(target, key),
+      ownKeys: () => {
+        ownKeysCalls += 1
+        throw new Error("oversized arrays must not enumerate keys")
+      },
+    })
+
+    expect(() => serializeFormattedText({ type: "doc", content })).toThrow(
+      NODE_WORK_ERROR_PATTERN,
+    )
+    expect(ownKeysCalls).toBe(0)
+  })
+
+  test("rejects an invalid expected descriptor before enumerating object keys", () => {
+    let ownKeysCalls = 0
+    const document = new Proxy(
+      Object.defineProperty({}, "type", {
+        configurable: true,
+        enumerable: true,
+        get: () => "doc",
+      }),
+      {
+        ownKeys: () => {
+          ownKeysCalls += 1
+          throw new Error("invalid schemas must not enumerate keys")
+        },
+      },
+    )
+
+    expect(() => serializeFormattedText(document)).toThrow(
+      DATA_PROPERTY_ERROR_PATTERN,
+    )
+    expect(ownKeysCalls).toBe(0)
+  })
+
   test("rejects revoked proxies", () => {
     const revocable = Proxy.revocable(
       documentWith([paragraphWith([textWith("revoked")])]),
@@ -521,6 +644,24 @@ describe("serializeFormattedText", () => {
     )
   })
 
+  test("rejects hidden and dangerous unsupported object properties", () => {
+    const hidden = Object.defineProperty(documentWith([]), "hidden", {
+      enumerable: false,
+      value: true,
+    })
+    const dangerous = Object.defineProperty(documentWith([]), "__proto__", {
+      enumerable: true,
+      value: null,
+    })
+
+    expect(() => serializeFormattedText(hidden)).toThrow(
+      DATA_PROPERTY_ERROR_PATTERN,
+    )
+    expect(() => serializeFormattedText(dangerous)).toThrow(
+      DATA_PROPERTY_ERROR_PATTERN,
+    )
+  })
+
   test("rejects every non-index own array key without invoking accessors", () => {
     let accessorCalls = 0
     const content = [paragraphWith([textWith("safe")])]
@@ -538,25 +679,24 @@ describe("serializeFormattedText", () => {
     expect(accessorCalls).toBe(0)
   })
 
-  test("enforces the own-property work budget before reading descriptors", () => {
+  test("bounds own-key enumeration after capturing expected descriptors", () => {
     let descriptorReads = 0
-    const keys = Array.from(
-      { length: TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes + 1 },
-      (_, index) => `extra${index}`,
-    )
+    const keys = ["type", "extra0", "extra1", "extra2", "extra3", "extra4"]
     const overBudget = new Proxy(
       {},
       {
-        getOwnPropertyDescriptor: () => {
+        getOwnPropertyDescriptor: (_target, key) => {
           descriptorReads += 1
-          throw new Error("descriptors must not be read after the budget fails")
+          return key === "type"
+            ? { configurable: true, enumerable: true, value: "doc" }
+            : undefined
         },
         ownKeys: () => keys,
       },
     )
 
     expect(() => serializeFormattedText(overBudget)).toThrow(RangeError)
-    expect(descriptorReads).toBe(0)
+    expect(descriptorReads).toBe(5)
   })
 
   test("rejects circular values", () => {
@@ -565,6 +705,18 @@ describe("serializeFormattedText", () => {
 
     expect(() => serializeFormattedText(circular)).toThrow(
       CIRCULAR_ERROR_PATTERN,
+    )
+  })
+
+  test("rejects shared aliases under the JSON-tree identity contract", () => {
+    const sharedText = textWith("shared")
+    const document = documentWith([
+      paragraphWith([sharedText]),
+      paragraphWith([sharedText]),
+    ])
+
+    expect(() => serializeFormattedText(document)).toThrow(
+      REPEATED_IDENTITY_ERROR_PATTERN,
     )
   })
 
@@ -661,6 +813,57 @@ describe("serializeFormattedText", () => {
     expect(() =>
       serializeFormattedText(documentWith([paragraphWith([tooMuchText])])),
     ).toThrow(TEXT_WORK_ERROR_PATTERN)
+  })
+
+  test("accepts the plain-text output limit and rejects limit plus one", () => {
+    const atLimit = "x".repeat(
+      TELEGRAM_FORMATTED_TEXT_LIMITS.maxPlainTextCodeUnits,
+    )
+    const overLimit = `${atLimit}x`
+
+    expect(
+      serializeFormattedText(documentWith([paragraphWith([textWith(atLimit)])]))
+        .plainText,
+    ).toBe(atLimit)
+    expect(() =>
+      serializeFormattedText(
+        documentWith([paragraphWith([textWith(overLimit)])]),
+      ),
+    ).toThrow(OUTPUT_LENGTH_ERROR_PATTERN)
+  })
+
+  test("bounds generated HTML including empty links, marks, tags, and attributes", () => {
+    const emptyLinkedMarked = () =>
+      textWith("", [
+        { type: "bold" },
+        { type: "link", attrs: { href: "https://x.co" } },
+      ])
+    const unitHtml = '<b><a href="https://x.co/"></a></b>'
+    const unitCount = Math.floor(
+      TELEGRAM_FORMATTED_TEXT_LIMITS.maxHtmlCodeUnits / unitHtml.length,
+    )
+    const remainder =
+      TELEGRAM_FORMATTED_TEXT_LIMITS.maxHtmlCodeUnits -
+      unitCount * unitHtml.length
+    const atLimitDocument = documentWith([
+      paragraphWith([
+        ...Array.from({ length: unitCount }, emptyLinkedMarked),
+        textWith("x".repeat(remainder)),
+      ]),
+    ])
+    const overLimitDocument = documentWith([
+      paragraphWith([
+        ...Array.from({ length: unitCount }, emptyLinkedMarked),
+        textWith("x".repeat(remainder + 1)),
+      ]),
+    ])
+
+    expect(serializeFormattedText(atLimitDocument).html.length).toBe(
+      TELEGRAM_FORMATTED_TEXT_LIMITS.maxHtmlCodeUnits,
+    )
+    expect(() => serializeFormattedText(overLimitDocument)).toThrow(
+      OUTPUT_LENGTH_ERROR_PATTERN,
+    )
   })
 
   test("returns output detached from later source mutations", () => {
