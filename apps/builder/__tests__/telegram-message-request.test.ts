@@ -349,31 +349,39 @@ describe("MessageInput manual submission seams", () => {
     )
   })
 
-  test("clears Telegram state during execute reset and rotates clientId after success", () => {
+  test("preserves submitted Telegram state through execute and rejection, then clears it and rotates clientId after success", () => {
     const parsedInput = createMessageRequest.parse({
       text: "Canonical fallback",
+      files: [new File(["photo"], "photo.png", { type: "image/png" })],
       clientId: "303",
-      telegram: { html: "<b>Canonical fallback</b>" },
+      replyToMessageId: "reply-202",
+      replyToMessageCreatedAt: "2026-08-18T10:15:00.000Z",
+      telegram: validTelegramOptions,
     })
 
-    expect(createManualMessageFormReset(parsedInput.clientId ?? "")).toEqual({
+    const executeReset = createManualMessageFormReset(
+      parsedInput.clientId ?? "",
+      parsedInput.telegram,
+    )
+
+    expect(executeReset).toEqual({
       clientId: "303",
       files: [],
       replyToMessageCreatedAt: undefined,
       replyToMessageId: undefined,
-      telegram: undefined,
+      telegram: validTelegramOptions,
       text: "",
     })
-    expect(createManualMessageFormReset("404")).toEqual({
+    expect(executeReset.telegram).toEqual(parsedInput.telegram)
+
+    const successReset = createManualMessageFormReset("404")
+    expect(successReset).toEqual({
       clientId: "404",
       files: [],
       replyToMessageCreatedAt: undefined,
       replyToMessageId: undefined,
       telegram: undefined,
       text: "",
-    })
-    expect(parsedInput.telegram).toEqual({
-      html: "<b>Canonical fallback</b>",
     })
   })
 })

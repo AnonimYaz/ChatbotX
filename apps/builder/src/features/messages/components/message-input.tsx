@@ -166,7 +166,11 @@ export const MessageInput = () => {
               typeof input.clientId === "string"
                 ? input.clientId
                 : ""
-            form.reset(createManualMessageFormReset(clientId))
+            const telegram =
+              typeof input === "object" && input !== null && "telegram" in input
+                ? (input as CreateMessageRequest).telegram
+                : undefined
+            form.reset(createManualMessageFormReset(clientId, telegram))
             textareaRef.current?.focus()
           },
           onSuccess: () => {

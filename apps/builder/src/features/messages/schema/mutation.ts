@@ -191,12 +191,15 @@ export const resolveManualMessageContentAttributes = (props: {
   return Object.keys(contentAttributes).length > 0 ? contentAttributes : null
 }
 
-export const createManualMessageFormReset = (clientId: string) => ({
+export const createManualMessageFormReset = (
+  clientId: string,
+  telegram?: TelegramMessageOptions,
+) => ({
   clientId,
   files: [] as File[],
   replyToMessageCreatedAt: undefined,
   replyToMessageId: undefined,
-  telegram: undefined,
+  telegram,
   text: "",
 })
 
