@@ -1,13 +1,199 @@
-// @vitest-environment node
+// @vitest-environment jsdom
 
-import { describe, expect, test } from "vitest"
+import { act, createElement, type ReactNode } from "react"
+import { createRoot, type Root } from "react-dom/client"
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
+import { MessageInput } from "../src/features/messages/components/message-input"
 import {
   buildOptimisticManualMessage,
-  createManualMessageFormReset,
   createMessageRequest,
   resolveManualMessageContentAttributes,
   resolveManualMessageTarget,
 } from "../src/features/messages/schema/mutation"
+
+type ActionLifecycle = {
+  onError?: (args: { error: { serverError?: string }; input: unknown }) => void
+  onExecute: (args: { input: unknown }) => void
+  onSuccess: (args: { input: unknown }) => void
+}
+
+const messageInputHarness = vi.hoisted(() => {
+  const reset = vi.fn()
+  const setValue = vi.fn()
+
+  return {
+    appendMessage: vi.fn(),
+    disableBot: vi.fn(),
+    generatedId: 0,
+    lifecycles: [] as Array<{
+      conversationId: string | null
+      lifecycle: ActionLifecycle
+    }>,
+    reset,
+    resetFormAndAction: vi.fn(),
+    setReplyToMessage: vi.fn(),
+    setValue,
+    values: {} as Record<string, unknown>,
+  }
+})
+
+const telegramConversationA = {
+  id: "conv-a",
+  workspaceId: "ws-1",
+  botEnabled: false,
+  botResumeAt: null,
+  sourceId: null,
+  contactInboxes: [
+    {
+      id: "ci-a",
+      inboxId: "inbox-a",
+      channel: "telegram",
+      lastMessageAt: "2026-08-18T10:00:00.000Z",
+    },
+  ],
+}
+
+const telegramConversationB = {
+  ...telegramConversationA,
+  id: "conv-b",
+  contactInboxes: [
+    {
+      ...telegramConversationA.contactInboxes[0],
+      id: "ci-b",
+      inboxId: "inbox-b",
+    },
+  ],
+}
+
+const GENERATED_CLIENT_ID_PATTERN = /^generated-/
+
+const chatState = vi.hoisted(() => ({
+  activeConversationId: "conv-a" as string | null,
+  conversations: [] as Record<string, unknown>[],
+  messages: [] as Record<string, unknown>[],
+  replyToMessage: null,
+}))
+
+vi.mock("@chatbotx.io/utils", async () => {
+  const actual =
+    await vi.importActual<typeof import("@chatbotx.io/utils")>(
+      "@chatbotx.io/utils",
+    )
+  return {
+    ...actual,
+    createId: () => `generated-${++messageInputHarness.generatedId}`,
+  }
+})
+
+vi.mock("@next-safe-action/adapter-react-hook-form/hooks", () => ({
+  useHookFormAction: (
+    _action: unknown,
+    _resolver: unknown,
+    options: { actionProps: ActionLifecycle },
+  ) => {
+    messageInputHarness.lifecycles.push({
+      conversationId: chatState.activeConversationId,
+      lifecycle: options.actionProps,
+    })
+    return {
+      form: {
+        control: {},
+        formState: { isSubmitting: false, isValid: true },
+        reset: messageInputHarness.reset,
+        setValue: messageInputHarness.setValue,
+      },
+      handleSubmitWithAction: vi.fn(),
+      resetFormAndAction: messageInputHarness.resetFormAndAction,
+    }
+  },
+}))
+
+vi.mock("react-hook-form", () => ({
+  Controller: ({
+    render,
+  }: {
+    render: (props: { field: object }) => ReactNode
+  }) => render({ field: {} }),
+  useWatch: () => [],
+}))
+
+vi.mock("next-intl", () => ({
+  useTranslations: () => (key: string) => key,
+}))
+
+vi.mock("next-safe-action/hooks", () => ({
+  useAction: () => ({ execute: messageInputHarness.disableBot }),
+}))
+
+vi.mock("@/features/conversations/actions/disable-bot.action", () => ({
+  disableBotAction: vi.fn(),
+}))
+
+vi.mock("@/features/messages/actions/create-message.action", () => ({
+  createMessageAction: vi.fn(),
+}))
+
+vi.mock("@/lib/auth/auth-client", () => ({
+  authClient: { useSession: () => ({ data: { user: { id: "user-1" } } }) },
+}))
+
+vi.mock("@/features/chat/store/chat-store-provider", () => ({
+  useChatStore: (selector: (state: object) => unknown) =>
+    selector({
+      ...chatState,
+      appendMessage: messageInputHarness.appendMessage,
+      setReplyToMessage: messageInputHarness.setReplyToMessage,
+      updateConversation: vi.fn(),
+    }),
+}))
+
+vi.mock("@chatbotx.io/ui/components/ui/form", () => ({
+  Form: ({ children }: { children: ReactNode }) => children,
+}))
+
+vi.mock("@chatbotx.io/ui/components/ui/textarea", () => ({
+  Textarea: () => null,
+}))
+
+vi.mock("@chatbotx.io/ui/components/ui/button", () => ({
+  Button: ({ children }: { children?: ReactNode }) => children ?? null,
+}))
+
+vi.mock("@chatbotx.io/ui/components/ui/alert-dialog", () => ({
+  AlertDialog: ({ children }: { children?: ReactNode }) => children ?? null,
+  AlertDialogAction: ({ children }: { children?: ReactNode }) =>
+    children ?? null,
+  AlertDialogCancel: ({ children }: { children?: ReactNode }) =>
+    children ?? null,
+  AlertDialogContent: ({ children }: { children?: ReactNode }) =>
+    children ?? null,
+  AlertDialogDescription: ({ children }: { children?: ReactNode }) =>
+    children ?? null,
+  AlertDialogFooter: ({ children }: { children?: ReactNode }) =>
+    children ?? null,
+  AlertDialogHeader: ({ children }: { children?: ReactNode }) =>
+    children ?? null,
+  AlertDialogTitle: ({ children }: { children?: ReactNode }) =>
+    children ?? null,
+  AlertDialogTrigger: ({ children }: { children?: ReactNode }) =>
+    children ?? null,
+}))
+
+vi.mock("@/features/inboxes/components/inbox-icon", () => ({
+  InboxIcon: () => null,
+}))
+
+vi.mock("@/features/saved-replies/quick-replies-popover", () => ({
+  QuickRepliesPopover: ({ children }: { children: ReactNode }) => children,
+}))
+
+vi.mock("@/features/messages/components/file-upload", () => ({
+  FileUploadPreview: () => null,
+}))
+
+vi.mock("@/features/messages/components/input-menu", () => ({
+  InputMenu: () => null,
+}))
 
 const fallbackText = "Hello 😀 from Telegram"
 const validRichMessage = {
@@ -349,39 +535,170 @@ describe("MessageInput manual submission seams", () => {
     )
   })
 
-  test("preserves submitted Telegram state through execute and rejection, then clears it and rotates clientId after success", () => {
-    const parsedInput = createMessageRequest.parse({
-      text: "Canonical fallback",
-      files: [new File(["photo"], "photo.png", { type: "image/png" })],
-      clientId: "303",
-      replyToMessageId: "reply-202",
-      replyToMessageCreatedAt: "2026-08-18T10:15:00.000Z",
-      telegram: validTelegramOptions,
+  describe("rendered submission lifecycle", () => {
+    let container: HTMLDivElement
+    let root: Root
+
+    const renderConversation = (conversationId: "conv-a" | "conv-b") => {
+      chatState.activeConversationId = conversationId
+      act(() => {
+        root.render(createElement(MessageInput))
+      })
+    }
+
+    const lifecycleFor = (conversationId: string) => {
+      const match = messageInputHarness.lifecycles
+        .filter((entry) => entry.conversationId === conversationId)
+        .at(-1)
+      if (!match) {
+        throw new Error(`Missing MessageInput lifecycle for ${conversationId}`)
+      }
+      return match.lifecycle
+    }
+
+    beforeEach(() => {
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
+      chatState.activeConversationId = "conv-a"
+      chatState.conversations = [telegramConversationA, telegramConversationB]
+      messageInputHarness.generatedId = 0
+      messageInputHarness.lifecycles.length = 0
+      messageInputHarness.values = {}
+      messageInputHarness.appendMessage.mockClear()
+      messageInputHarness.disableBot.mockClear()
+      messageInputHarness.reset.mockReset()
+      messageInputHarness.reset.mockImplementation(
+        (values: Record<string, unknown>) => {
+          messageInputHarness.values = values
+        },
+      )
+      messageInputHarness.resetFormAndAction.mockClear()
+      messageInputHarness.setReplyToMessage.mockClear()
+      messageInputHarness.setValue.mockReset()
+      messageInputHarness.setValue.mockImplementation(
+        (name: string, value: unknown) => {
+          messageInputHarness.values[name] = value
+        },
+      )
+      container = document.createElement("div")
+      document.body.append(container)
+      root = createRoot(container)
     })
 
-    const executeReset = createManualMessageFormReset(
-      parsedInput.clientId ?? "",
-      parsedInput.telegram,
-    )
-
-    expect(executeReset).toEqual({
-      clientId: "303",
-      files: [],
-      replyToMessageCreatedAt: undefined,
-      replyToMessageId: undefined,
-      telegram: validTelegramOptions,
-      text: "",
+    afterEach(() => {
+      act(() => root.unmount())
+      container.remove()
     })
-    expect(executeReset.telegram).toEqual(parsedInput.telegram)
 
-    const successReset = createManualMessageFormReset("404")
-    expect(successReset).toEqual({
-      clientId: "404",
-      files: [],
-      replyToMessageCreatedAt: undefined,
-      replyToMessageId: undefined,
-      telegram: undefined,
-      text: "",
+    test("retains the exact Telegram options after the same-conversation submission is rejected", () => {
+      renderConversation("conv-a")
+      const lifecycle = lifecycleFor("conv-a")
+      const input = {
+        text: "Canonical fallback",
+        files: [new File(["photo"], "photo.png", { type: "image/png" })],
+        clientId: "303",
+        replyToMessageId: "reply-202",
+        replyToMessageCreatedAt: "2026-08-18T10:15:00.000Z",
+        telegram: validTelegramOptions,
+      }
+
+      act(() => lifecycle.onExecute({ input }))
+      act(() =>
+        lifecycle.onError?.({ error: { serverError: "rejected" }, input }),
+      )
+
+      expect(messageInputHarness.values).toEqual({
+        clientId: "303",
+        files: [],
+        replyToMessageCreatedAt: undefined,
+        replyToMessageId: undefined,
+        telegram: validTelegramOptions,
+        text: "",
+      })
+      expect(messageInputHarness.values.telegram).toBe(input.telegram)
+    })
+
+    test("clears Telegram options and rotates the client ID after the matching submission succeeds", () => {
+      renderConversation("conv-a")
+      const lifecycle = lifecycleFor("conv-a")
+      const input = {
+        text: "Canonical fallback",
+        clientId: "303",
+        telegram: validTelegramOptions,
+      }
+
+      act(() => lifecycle.onExecute({ input }))
+      act(() => lifecycle.onSuccess({ input }))
+
+      expect(messageInputHarness.values).toEqual({
+        clientId: expect.stringMatching(GENERATED_CLIENT_ID_PATTERN),
+        files: [],
+        replyToMessageCreatedAt: undefined,
+        replyToMessageId: undefined,
+        telegram: undefined,
+        text: "",
+      })
+      expect(messageInputHarness.values.clientId).not.toBe(input.clientId)
+    })
+
+    test("clears retained state on conversation switch and ignores late completion from the old conversation", () => {
+      renderConversation("conv-a")
+      const lifecycleA = lifecycleFor("conv-a")
+      const inputA = {
+        text: "Message A",
+        clientId: "303",
+        telegram: validTelegramOptions,
+      }
+      act(() => lifecycleA.onExecute({ input: inputA }))
+
+      renderConversation("conv-b")
+      const switchedValues = { ...messageInputHarness.values }
+
+      expect(switchedValues).toEqual({
+        clientId: expect.stringMatching(GENERATED_CLIENT_ID_PATTERN),
+        files: [],
+        replyToMessageCreatedAt: undefined,
+        replyToMessageId: undefined,
+        telegram: undefined,
+        text: "",
+      })
+
+      act(() =>
+        lifecycleA.onError?.({ error: { serverError: "late" }, input: inputA }),
+      )
+      act(() => lifecycleA.onSuccess({ input: inputA }))
+
+      expect(messageInputHarness.values).toEqual(switchedValues)
+      expect(messageInputHarness.setReplyToMessage).not.toHaveBeenCalled()
+      expect(messageInputHarness.resetFormAndAction).not.toHaveBeenCalled()
+    })
+
+    test("only the latest matching overlapping submission can clear retained options", () => {
+      renderConversation("conv-a")
+      const lifecycle = lifecycleFor("conv-a")
+      const firstInput = {
+        text: "First",
+        clientId: "303",
+        telegram: { html: "<b>First</b>" },
+      }
+      const secondInput = {
+        text: "Second",
+        clientId: "404",
+        telegram: validTelegramOptions,
+      }
+
+      act(() => lifecycle.onExecute({ input: firstInput }))
+      act(() => lifecycle.onExecute({ input: secondInput }))
+      act(() => lifecycle.onSuccess({ input: firstInput }))
+
+      expect(messageInputHarness.values.telegram).toBe(secondInput.telegram)
+      expect(messageInputHarness.values.clientId).toBe("404")
+      expect(messageInputHarness.resetFormAndAction).not.toHaveBeenCalled()
+
+      act(() => lifecycle.onSuccess({ input: secondInput }))
+
+      expect(messageInputHarness.values.telegram).toBeUndefined()
+      expect(messageInputHarness.values.clientId).not.toBe("404")
+      expect(messageInputHarness.resetFormAndAction).toHaveBeenCalledTimes(1)
     })
   })
 })

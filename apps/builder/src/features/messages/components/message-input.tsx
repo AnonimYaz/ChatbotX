@@ -107,6 +107,15 @@ export const MessageInput = () => {
     [conversations, activeConversationId],
   )
 
+  const currentConversationIdRef = useRef(activeConversationId)
+  currentConversationIdRef.current = activeConversationId
+  const previousConversationIdRef = useRef(activeConversationId)
+  const activeManualSubmissionRef = useRef<{
+    clientId: string
+    conversationId: string
+    input: object
+  } | null>(null)
+
   const { execute: disableBot } = useAction(
     disableBotAction.bind(null, conversation?.workspaceId ?? ""),
     {
@@ -137,13 +146,17 @@ export const MessageInput = () => {
       {
         actionProps: {
           onExecute: ({ input }: { input: unknown }) => {
+            const submittedInput =
+              typeof input === "object" && input !== null ? input : null
             const typedInput =
-              typeof input === "object" &&
-              input !== null &&
-              "text" in input &&
-              typeof input.text === "string" &&
-              input.text
-                ? (input as Extract<CreateMessageRequest, { text: string }>)
+              submittedInput !== null &&
+              "text" in submittedInput &&
+              typeof submittedInput.text === "string" &&
+              submittedInput.text
+                ? (submittedInput as Extract<
+                    CreateMessageRequest,
+                    { text: string }
+                  >)
                 : null
 
             if (typedInput) {
@@ -160,20 +173,51 @@ export const MessageInput = () => {
             }
 
             const clientId =
+              submittedInput !== null &&
+              "clientId" in submittedInput &&
+              typeof submittedInput.clientId === "string"
+                ? submittedInput.clientId
+                : ""
+            const telegram =
+              submittedInput !== null && "telegram" in submittedInput
+                ? (submittedInput as CreateMessageRequest).telegram
+                : undefined
+
+            if (
+              submittedInput !== null &&
+              conversation?.id === currentConversationIdRef.current
+            ) {
+              activeManualSubmissionRef.current = {
+                clientId,
+                conversationId: conversation.id,
+                input: submittedInput,
+              }
+              form.reset(createManualMessageFormReset(clientId, telegram))
+            }
+            textareaRef.current?.focus()
+          },
+          onSuccess: ({ input }: { input: unknown }) => {
+            const activeSubmission = activeManualSubmissionRef.current
+            const completedClientId =
               typeof input === "object" &&
               input !== null &&
               "clientId" in input &&
               typeof input.clientId === "string"
                 ? input.clientId
                 : ""
-            const telegram =
-              typeof input === "object" && input !== null && "telegram" in input
-                ? (input as CreateMessageRequest).telegram
-                : undefined
-            form.reset(createManualMessageFormReset(clientId, telegram))
-            textareaRef.current?.focus()
-          },
-          onSuccess: () => {
+
+            if (
+              activeSubmission === null ||
+              activeSubmission.conversationId !==
+                currentConversationIdRef.current ||
+              activeSubmission.conversationId !== conversation?.id ||
+              activeSubmission.clientId !== completedClientId ||
+              activeSubmission.input !== input
+            ) {
+              return
+            }
+
+            activeManualSubmissionRef.current = null
             if (conversation && isConversationActive(conversation)) {
               disableBot({ ids: [conversation.id] })
             }
@@ -196,6 +240,16 @@ export const MessageInput = () => {
         errorMapProps: {},
       },
     )
+
+  useEffect(() => {
+    if (previousConversationIdRef.current === activeConversationId) {
+      return
+    }
+
+    previousConversationIdRef.current = activeConversationId
+    activeManualSubmissionRef.current = null
+    form.reset(createManualMessageFormReset(createId()))
+  }, [activeConversationId, form])
 
   // Sync replyToMessage store state → form field and focus input
   useEffect(() => {
