@@ -235,6 +235,7 @@ const sendMessageInternal = async (
       ? preflightManualTelegramMetadata({
           contentAttributes: message.contentAttributes,
           quickReplies,
+          telegramMetadataEnvelope: props.data.telegramMetadataEnvelope,
           text: message.text ?? "",
         })
       : null

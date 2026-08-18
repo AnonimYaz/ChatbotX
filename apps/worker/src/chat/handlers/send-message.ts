@@ -56,6 +56,7 @@ export async function sendMessageToChannel(
     quickReplies,
     metadata,
     sendFrom,
+    telegramMetadataEnvelope,
   } = data
 
   try {
@@ -98,6 +99,7 @@ export async function sendMessageToChannel(
         quickReplies: isComment ? undefined : quickReplies,
         metadata,
         sendFrom,
+        telegramMetadataEnvelope,
       },
     }
 

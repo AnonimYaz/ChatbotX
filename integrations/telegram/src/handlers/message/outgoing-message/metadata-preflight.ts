@@ -1,4 +1,9 @@
 import { isProxy } from "node:util/types"
+import {
+  telegramButtonAppearanceSchema,
+  telegramMessageOptionsSchema,
+} from "@chatbotx.io/flow-config"
+import { z } from "zod"
 import type { TelegramButtonAppearance } from "./send-button"
 import { inspectTelegramButtonAppearance } from "./send-button"
 import {
@@ -9,14 +14,35 @@ import {
 type Carrier = object
 
 const MAX_OUTBOUND_METADATA_CARRIERS = 2048
+const MAX_MANUAL_METADATA_ENVELOPE_BYTES = 64 * 1024
 
-export type TelegramOutboundMetadataPlan = {
-  appearances: WeakMap<Carrier, TelegramButtonAppearance>
-  options: WeakMap<Carrier, TelegramOutgoingOptions>
+const manualTelegramMetadataEnvelopeSchema = z.strictObject({
+  root: telegramMessageOptionsSchema,
+  buttons: z
+    .array(telegramButtonAppearanceSchema)
+    .max(MAX_OUTBOUND_METADATA_CARRIERS),
+  cards: z.array(z.never()).length(0),
+})
+
+const manualTelegramMetadataEnvelopeProvenance = Symbol(
+  "manualTelegramMetadataEnvelopeProvenance",
+)
+
+type CanonicalManualTelegramMetadataEnvelope = z.infer<
+  typeof manualTelegramMetadataEnvelopeSchema
+> & {
+  [manualTelegramMetadataEnvelopeProvenance]: true
 }
 
-type MutablePlan = TelegramOutboundMetadataPlan & {
+export type TelegramOutboundMetadataPlan = {
+  appearances: Pick<WeakMap<Carrier, TelegramButtonAppearance>, "get">
+  options: Pick<WeakMap<Carrier, TelegramOutgoingOptions>, "get">
+}
+
+type MutablePlan = {
+  appearances: WeakMap<Carrier, TelegramButtonAppearance>
   carriers: number
+  options: WeakMap<Carrier, TelegramOutgoingOptions>
   valid: boolean
 }
 
@@ -26,6 +52,60 @@ const createPlan = (): MutablePlan => ({
   options: new WeakMap(),
   valid: true,
 })
+
+const freezeCanonicalTree = <Value>(
+  value: Value,
+  seen = new WeakSet<object>(),
+): Value => {
+  if (typeof value !== "object" || value === null || seen.has(value)) {
+    return value
+  }
+
+  seen.add(value)
+  for (const key of Reflect.ownKeys(value)) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, key)
+    if (descriptor && "value" in descriptor) {
+      freezeCanonicalTree(descriptor.value, seen)
+    }
+  }
+  return Object.freeze(value)
+}
+
+const parseManualTelegramMetadataEnvelope = (
+  envelope: unknown,
+): CanonicalManualTelegramMetadataEnvelope | undefined => {
+  if (
+    typeof envelope !== "string" ||
+    new TextEncoder().encode(envelope).byteLength >
+      MAX_MANUAL_METADATA_ENVELOPE_BYTES
+  ) {
+    return
+  }
+
+  const parsedEnvelope = manualTelegramMetadataEnvelopeSchema.safeParse(
+    JSON.parse(envelope),
+  )
+  if (!parsedEnvelope.success) {
+    return
+  }
+
+  Object.defineProperty(
+    parsedEnvelope.data,
+    manualTelegramMetadataEnvelopeProvenance,
+    { value: true },
+  )
+  return freezeCanonicalTree(
+    parsedEnvelope.data as CanonicalManualTelegramMetadataEnvelope,
+  )
+}
+
+const hasManualTelegramMetadataEnvelopeProvenance = (
+  envelope: CanonicalManualTelegramMetadataEnvelope,
+) =>
+  Object.getOwnPropertyDescriptor(
+    envelope,
+    manualTelegramMetadataEnvelopeProvenance,
+  )?.value === true
 
 const readOwnDataProperty = (
   value: unknown,
@@ -130,21 +210,63 @@ const preflightButtonsProperty = (
 export const preflightManualTelegramMetadata = (input: {
   contentAttributes: unknown
   quickReplies?: readonly unknown[]
+  telegramMetadataEnvelope?: string
   text: string
 }): TelegramOutboundMetadataPlan | null => {
-  const plan = createPlan()
   try {
-    preflightOptions(plan, input.contentAttributes, input.text)
+    const parsedEnvelope = parseManualTelegramMetadataEnvelope(
+      input.telegramMetadataEnvelope,
+    )
     if (
-      input.quickReplies !== undefined &&
-      !visitArray(input.quickReplies, (button) => preflightButton(plan, button))
+      !(
+        parsedEnvelope &&
+        hasManualTelegramMetadataEnvelopeProvenance(parsedEnvelope)
+      )
     ) {
-      plan.valid = false
+      return null
     }
+
+    const quickReplies = input.quickReplies ?? []
+    if (parsedEnvelope.buttons.length !== quickReplies.length) {
+      return null
+    }
+
+    const optionsResult = inspectTelegramOptions(
+      { telegram: parsedEnvelope.root },
+      input.text,
+    )
+    if (optionsResult.state !== "valid") {
+      return null
+    }
+
+    const plan = createPlan()
+    if (
+      typeof input.contentAttributes === "object" &&
+      input.contentAttributes !== null
+    ) {
+      plan.options.set(
+        input.contentAttributes,
+        freezeCanonicalTree(optionsResult.value),
+      )
+    }
+
+    for (const [index, button] of quickReplies.entries()) {
+      if (typeof button !== "object" || button === null) {
+        return null
+      }
+      const appearanceResult = inspectTelegramButtonAppearance({
+        telegram: parsedEnvelope.buttons[index],
+      })
+      if (appearanceResult.state !== "valid") {
+        return null
+      }
+      plan.appearances.set(button, freezeCanonicalTree(appearanceResult.value))
+    }
+
+    return Object.freeze(plan)
   } catch {
-    plan.valid = false
+    return null
   }
-  return plan.valid ? plan : null
 }
 
 export const preflightFlowTelegramMetadata = (input: {

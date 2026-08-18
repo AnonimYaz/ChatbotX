@@ -239,7 +239,7 @@ const serializeValue = (value: unknown): unknown => {
   )
 }
 
-export const serializeTelegramObject = (value: UnknownRecord): UnknownRecord =>
+const serializeTelegramObject = (value: UnknownRecord): UnknownRecord =>
   serializeValue(value) as UnknownRecord
 
 export type TelegramMetadataResult<T> =

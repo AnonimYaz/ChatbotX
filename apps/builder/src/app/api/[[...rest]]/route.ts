@@ -3,6 +3,7 @@ import { OpenAPIHandler } from "@orpc/openapi/fetch"
 import { OpenAPIReferencePlugin } from "@orpc/openapi/plugins"
 import { onError } from "@orpc/server"
 import { ZodToJsonSchemaConverter } from "@orpc/zod/zod4"
+import { readBoundedRequestBody } from "@/lib/http/bounded-request-body"
 import { logger } from "@/lib/log"
 import { router } from "@/routers"
 import "@/polyfill"
@@ -72,9 +73,14 @@ const openAPIHandler = new OpenAPIHandler(router, {
 })
 
 async function handleRequest(request: Request) {
-  const { response } = await openAPIHandler.handle(request, {
+  const boundedRequest = await readBoundedRequestBody(request)
+  if (boundedRequest instanceof Response) {
+    return boundedRequest
+  }
+
+  const { response } = await openAPIHandler.handle(boundedRequest, {
     prefix: "/api",
-    context: { headers: request.headers, url: request.url },
+    context: { headers: boundedRequest.headers, url: boundedRequest.url },
   })
   return response ?? new Response("Not found", { status: 404 })
 }

@@ -291,6 +291,15 @@ describe("createMessageRequest Telegram options", () => {
     expect(parsed).toEqual({
       text: fallbackText,
       telegram: validTelegramOptions,
+      telegramMetadataEnvelope: expect.any(String),
+    })
+    if (!("telegramMetadataEnvelope" in parsed)) {
+      throw new TypeError("Expected the bounded Telegram metadata envelope")
+    }
+    expect(JSON.parse(parsed.telegramMetadataEnvelope)).toEqual({
+      root: parsed.telegram,
+      buttons: [],
+      cards: [],
     })
     expect(parsed).not.toHaveProperty("channel")
     expect(parsed).not.toHaveProperty("contentAttributes")
@@ -309,7 +318,27 @@ describe("createMessageRequest Telegram options", () => {
       telegram: {
         html: "<b>Bold fallback</b>",
       },
+      telegramMetadataEnvelope: JSON.stringify({
+        root: { html: "<b>Bold fallback</b>" },
+        buttons: [],
+        cards: [],
+      }),
     })
+  })
+
+  test("rejects a parsed Telegram envelope above the bounded UTF-8 budget", () => {
+    const entities = Array.from({ length: 2000 }, () => ({
+      type: "bold" as const,
+      offset: 0,
+      length: 1,
+    }))
+
+    expect(
+      createMessageRequest.safeParse({
+        text: fallbackText,
+        telegram: { entities },
+      }).success,
+    ).toBe(false)
   })
 
   test("rejects formatted Telegram source without plain fallback text", () => {

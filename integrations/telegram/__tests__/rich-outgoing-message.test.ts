@@ -26,6 +26,9 @@ vi.mock("../src/lib/logger", () => ({
 import { TelegramAPIException } from "../src/exception"
 import { messageHandlers } from "../src/handlers/message"
 import { sendMessage } from "../src/handlers/message/outgoing-message"
+import { preflightManualTelegramMetadata } from "../src/handlers/message/outgoing-message/metadata-preflight"
+// biome-ignore lint/performance/noNamespaceImport: verify the arbitrary-object serializer is not exported
+import * as telegramOptionsModule from "../src/handlers/message/outgoing-message/telegram-options"
 
 const SYNTHETIC_BOT_TOKEN = "123456789:TEST_ONLY_BOT_TOKEN"
 const CUSTOM_EMOJI_ID = "5368324170671202286"
@@ -59,6 +62,7 @@ type ManualMessageOverrides = {
   contentType?: string
   quickReplies?: readonly Record<string, unknown>[]
   sendFrom?: "inbox"
+  telegramMetadataEnvelope?: string | null
   text?: string | null
 }
 
@@ -66,6 +70,28 @@ const sendManualMessage = (
   overrides: ManualMessageOverrides = {},
   canonicalBoundary = true,
 ) => {
+  const readOwnTelegram = (carrier: Record<string, unknown> | undefined) => {
+    if (!carrier) {
+      return {}
+    }
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(carrier, "telegram")
+      return descriptor?.enumerable && "value" in descriptor
+        ? (descriptor.value ?? {})
+        : {}
+    } catch {
+      return {}
+    }
+  }
+  const derivedTelegramMetadataEnvelope = canonicalBoundary
+    ? JSON.stringify({
+        root: readOwnTelegram(overrides.contentAttributes),
+        buttons: (overrides.quickReplies ?? []).map((button) =>
+          readOwnTelegram(button),
+        ),
+        cards: [],
+      })
+    : undefined
   const input = {
     ctx: { auth },
     data: {
@@ -82,6 +108,11 @@ const sendManualMessage = (
       },
       quickReplies: overrides.quickReplies,
       sendFrom: overrides.sendFrom,
+      telegramMetadataEnvelope:
+        overrides.telegramMetadataEnvelope === null
+          ? undefined
+          : (overrides.telegramMetadataEnvelope ??
+            derivedTelegramMetadataEnvelope),
     },
   } as never
   // messageHandlers models production integration dispatch from the worker DTO.
@@ -132,6 +163,131 @@ describe("Telegram rich outgoing manual messages", () => {
     expect(mocks.sendTelegramRichMessage).not.toHaveBeenCalled()
     expect(result).toEqual({ messageIds: ["101"] })
   }
+
+  test("keeps the arbitrary-object Telegram serializer module-private", () => {
+    expect(telegramOptionsModule).not.toHaveProperty("serializeTelegramObject")
+  })
+
+  test("deep-freezes the canonical manual metadata plan", () => {
+    const contentAttributes = {}
+    const quickReply = canonicalButtons[0]
+    const plan = preflightManualTelegramMetadata({
+      contentAttributes,
+      quickReplies: [quickReply],
+      telegramMetadataEnvelope: JSON.stringify({
+        root: {
+          caption: { text: "Frozen caption" },
+          linkPreviewOptions: { isDisabled: true },
+          protectContent: true,
+        },
+        buttons: [{ style: "success" }],
+        cards: [],
+      }),
+      text: "Frozen fallback",
+    })
+
+    expect(plan).not.toBeNull()
+    expect(Object.isFrozen(plan)).toBe(true)
+    const options = plan?.options.get(contentAttributes)
+    expect(Object.isFrozen(options)).toBe(true)
+    expect(Object.isFrozen(options?.caption)).toBe(true)
+    expect(Object.isFrozen(options?.linkPreviewOptions)).toBe(true)
+    expect(Object.isFrozen(plan?.appearances.get(quickReply))).toBe(true)
+  })
+
+  test("uses only a complete bounded raw envelope for manual enrichment", async () => {
+    await sendManualMessage({
+      text: "Safe fallback",
+      contentAttributes: {
+        telegram: { html: "<i>forged persisted object</i>" },
+      },
+      quickReplies: [canonicalButtons[0]],
+      telegramMetadataEnvelope: JSON.stringify({
+        root: { html: "<b>Trusted raw envelope</b>", protectContent: true },
+        buttons: [{ style: "danger" }],
+        cards: [],
+      }),
+    })
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "<b>Trusted raw envelope</b>",
+      parse_mode: "HTML",
+      protect_content: true,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            {
+              callback_data: "flow-1::continue",
+              style: "danger",
+              text: "Continue",
+            },
+          ],
+        ],
+      },
+    })
+  })
+
+  test("ignores forged direct Telegram objects at the canonical boundary", async () => {
+    await sendManualMessage({
+      text: "Legacy only",
+      contentAttributes: {
+        telegram: { html: "<b>Must be ignored</b>", protectContent: true },
+      },
+      telegramMetadataEnvelope: null,
+    })
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Legacy only",
+      reply_markup: undefined,
+    })
+  })
+
+  test.each([
+    ["malformed", "{not-json"],
+    ["oversized", "x".repeat(64 * 1024 + 1)],
+  ])("falls back operation-wide for a %s raw envelope", async (_label, envelope) => {
+    await sendManualMessage({
+      text: "Atomic legacy",
+      contentAttributes: { telegram: { protectContent: true } },
+      quickReplies: [canonicalButtons[0]],
+      telegramMetadataEnvelope: envelope,
+    })
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Atomic legacy",
+      reply_markup: {
+        inline_keyboard: [
+          [{ callback_data: "flow-1::continue", text: "Continue" }],
+        ],
+      },
+    })
+  })
+
+  test("falls back atomically when one raw button entry is malformed", async () => {
+    await sendManualMessage({
+      text: "Atomic tree",
+      contentAttributes: { telegram: { protectContent: true } },
+      quickReplies: [canonicalButtons[0]],
+      telegramMetadataEnvelope: JSON.stringify({
+        root: { protectContent: true },
+        buttons: [{ style: "sparkly" }],
+        cards: [],
+      }),
+    })
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Atomic tree",
+      reply_markup: {
+        inline_keyboard: [
+          [{ callback_data: "flow-1::continue", text: "Continue" }],
+        ],
+      },
+    })
+  })
 
   test("discards the whole Telegram object without invoking hostile metadata", async () => {
     let accessorCalls = 0

@@ -88,6 +88,7 @@ export type MessageHandlers<
         quickReplies?: MessageButtonTemplate[]
         metadata?: MetadataPayload
         sendFrom?: "inbox"
+        telegramMetadataEnvelope?: string
       }
     },
     {

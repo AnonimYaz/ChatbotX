@@ -60,6 +60,7 @@ export type ChatJobSendChannelMessage = {
     quickReplies?: MessageButtonTemplate[]
     metadata?: MetadataPayload
     sendFrom?: "inbox"
+    telegramMetadataEnvelope?: string
   }
 }
 

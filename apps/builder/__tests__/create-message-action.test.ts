@@ -373,6 +373,11 @@ describe("createMessage", () => {
       providerMessageId: "provider-42",
       telegram: parsedInput.telegram,
     }
+    const telegramMetadataEnvelope = JSON.stringify({
+      root: parsedInput.telegram,
+      buttons: [],
+      cards: [],
+    })
     expect(mockRepositoryCreateWithAttachments).toHaveBeenCalledWith(
       expect.objectContaining({
         text: "Fallback caption",
@@ -409,6 +414,7 @@ describe("createMessage", () => {
     expect(sendChannelCall?.[1]).toEqual(
       expect.objectContaining({
         data: expect.objectContaining({
+          telegramMetadataEnvelope,
           message: expect.objectContaining({
             clientId: "1001",
             contentAttributes: canonicalAttributes,

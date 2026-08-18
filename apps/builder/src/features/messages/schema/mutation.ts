@@ -7,6 +7,7 @@ import { zodBigintAsString } from "@chatbotx.io/utils"
 import { z } from "zod"
 
 const MAX_FILE_SIZE = 5 * 1000 * 1000
+const MAX_TELEGRAM_METADATA_ENVELOPE_BYTES = 64 * 1024
 const MANUAL_MESSAGE_DECIMAL_ID_PATTERN = /^\d+$/
 const MANUAL_MESSAGE_LEADING_ZERO_PATTERN = /^0+/
 const manualTelegramMessageOptionsSchema = telegramMessageOptionsSchema.strict()
@@ -89,6 +90,30 @@ export const createMessageRequest = z
         path: ["text"],
       })
     }
+  })
+  .transform((request, ctx) => {
+    if (request.telegram === undefined) {
+      return request
+    }
+
+    const telegramMetadataEnvelope = JSON.stringify({
+      root: request.telegram,
+      buttons: [],
+      cards: [],
+    })
+    if (
+      new TextEncoder().encode(telegramMetadataEnvelope).byteLength >
+      MAX_TELEGRAM_METADATA_ENVELOPE_BYTES
+    ) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Telegram metadata exceeds the allowed size",
+        path: ["telegram"],
+      })
+      return z.NEVER
+    }
+
+    return { ...request, telegramMetadataEnvelope }
   })
 export type CreateMessageRequest = z.infer<typeof createMessageRequest>
 

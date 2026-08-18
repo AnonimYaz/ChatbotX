@@ -139,6 +139,8 @@ describe("chat send-message handlers", () => {
         text: "hello",
       } as never,
       sendFrom: "inbox",
+      telegramMetadataEnvelope:
+        '{"root":{"protectContent":true},"buttons":[],"cards":[]}',
     })
 
     expect(mockRunChannelHandler).toHaveBeenCalledWith(
@@ -147,6 +149,8 @@ describe("chat send-message handlers", () => {
       expect.objectContaining({
         data: expect.objectContaining({
           sendFrom: "inbox",
+          telegramMetadataEnvelope:
+            '{"root":{"protectContent":true},"buttons":[],"cards":[]}',
         }),
       }),
     )

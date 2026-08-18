@@ -142,6 +142,11 @@ export const createMessage = async (props: {
     conversationId: conversation.id,
     ...file,
   }))
+  const telegramMetadataEnvelope =
+    "telegramMetadataEnvelope" in parsedInput &&
+    typeof parsedInput.telegramMetadataEnvelope === "string"
+      ? parsedInput.telegramMetadataEnvelope
+      : undefined
 
   const message =
     attachmentInputs.length > 0
@@ -198,6 +203,7 @@ export const createMessage = async (props: {
       data: {
         conversation,
         contactInbox,
+        telegramMetadataEnvelope,
         message: {
           ...messageWithAttachments,
           clientId: parsedInput.clientId,
