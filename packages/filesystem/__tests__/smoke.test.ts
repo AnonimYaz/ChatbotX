@@ -120,6 +120,125 @@ test("recoverable upload options cannot override uploader-owned staging", async 
   )
 })
 
+test("wall-clock expiry after staging prevents promotion and success", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+  const deadline = createDeadline()
+  mocks.send.mockImplementation((command) => {
+    if (command.constructor.name === "PutObjectCommand") {
+      vi.setSystemTime(deadline.deadlineAt + 1)
+    }
+    return Promise.resolve({})
+  })
+
+  const outcome = await uploader
+    .putObjectWithDeadline(
+      "public/ws/workspace-1/telegram",
+      uploadBody,
+      uploadOptions,
+      deadline,
+    )
+    .then(
+      () => "resolved",
+      () => "rejected",
+    )
+
+  expect(outcome).toBe("rejected")
+  expect(
+    mocks.send.mock.calls.some(
+      ([command]) => command.constructor.name === "CopyObjectCommand",
+    ),
+  ).toBe(false)
+})
+
+test("wall-clock expiry during cleanup prevents upload success", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+  const deadline = createDeadline()
+  mocks.send.mockImplementation((command) => {
+    if (command.constructor.name === "DeleteObjectCommand") {
+      vi.setSystemTime(deadline.deadlineAt + 1)
+    }
+    return Promise.resolve({})
+  })
+
+  const outcome = await uploader
+    .putObjectWithDeadline(
+      "public/ws/workspace-1/telegram",
+      uploadBody,
+      uploadOptions,
+      deadline,
+    )
+    .then(
+      () => "resolved",
+      () => "rejected",
+    )
+
+  expect(outcome).toBe("rejected")
+  const copyCall = mocks.send.mock.calls.find(
+    ([command]) => command.constructor.name === "CopyObjectCommand",
+  )
+  const deletedKeys = mocks.send.mock.calls
+    .filter(([command]) => command.constructor.name === "DeleteObjectCommand")
+    .map(([command]) => command.input.Key)
+  expect(deletedKeys).toContain(copyCall?.[0].input.Key)
+})
+
+test("abort rejection with a delayed public commit requires reconciliation", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
+  const objects = new Set<string>()
+  const deletedKeys: string[] = []
+  mocks.send.mockImplementation((command, options) => {
+    const key = String(command.input.Key)
+    if (command.constructor.name === "PutObjectCommand") {
+      objects.add(key)
+      return Promise.resolve({})
+    }
+    if (command.constructor.name === "CopyObjectCommand") {
+      return new Promise((_resolve, reject) => {
+        options.abortSignal.addEventListener(
+          "abort",
+          () => {
+            reject(options.abortSignal.reason)
+            setTimeout(() => objects.add(key), 1)
+          },
+          { once: true },
+        )
+      })
+    }
+    if (command.constructor.name === "DeleteObjectCommand") {
+      deletedKeys.push(key)
+      objects.delete(key)
+    }
+    return Promise.resolve({})
+  })
+
+  const rejection = uploader
+    .putObjectWithDeadline(
+      "public/ws/workspace-1/telegram",
+      uploadBody,
+      uploadOptions,
+      createDeadline(),
+    )
+    .catch((error: unknown) => error)
+
+  await vi.advanceTimersByTimeAsync(100)
+  const error = await rejection
+  const copyCall = mocks.send.mock.calls.find(
+    ([command]) => command.constructor.name === "CopyObjectCommand",
+  )
+  const destinationPath = String(copyCall?.[0].input.Key)
+  expect(deletedKeys).toContain(destinationPath)
+
+  await vi.advanceTimersByTimeAsync(1)
+  expect(objects).toContain(destinationPath)
+  expect(error).toMatchObject({
+    reconciliation: {
+      cleanupRequired: expect.arrayContaining([destinationPath]),
+      destinationPath,
+      stagingPath: expect.stringMatching(privateStagingPathPattern),
+    },
+  })
+})
+
 test("stalled promotion aborts and settles within the upload deadline", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] })
   mocks.send.mockImplementation((command) =>

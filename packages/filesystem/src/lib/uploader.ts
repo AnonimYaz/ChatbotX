@@ -48,14 +48,14 @@ class RecoverableUploadCleanupError extends AggregateError {
   }
 }
 
-class RecoverableUploadCommandUnsettledError extends Error {
+class RecoverableUploadCommandIndeterminateError extends Error {
   readonly cleanupPath: string
 
   constructor(cleanupPath: string, cause: unknown) {
-    super("Recoverable public upload command did not settle before abort", {
+    super("Recoverable public upload command commit state is indeterminate", {
       cause,
     })
-    this.name = "RecoverableUploadCommandUnsettledError"
+    this.name = "RecoverableUploadCommandIndeterminateError"
     this.cleanupPath = cleanupPath
   }
 }
@@ -87,9 +87,15 @@ const createCommandDeadline = (deadline: UploadDeadline) => {
       deadline.signal.reason ?? new Error("Upload operation was aborted"),
     )
   }
-  if (deadline.signal.aborted) {
-    abortFromCaller()
-  } else {
+  const abortIfExpired = () => {
+    if (deadline.signal.aborted) {
+      abortFromCaller()
+    } else if (Date.now() >= deadline.deadlineAt) {
+      controller.abort(new Error("Upload operation deadline exceeded"))
+    }
+  }
+  abortIfExpired()
+  if (!deadline.signal.aborted) {
     deadline.signal.addEventListener("abort", abortFromCaller, { once: true })
   }
 
@@ -99,6 +105,7 @@ const createCommandDeadline = (deadline: UploadDeadline) => {
   }, remainingMs)
 
   return {
+    abortIfExpired,
     dispose: () => {
       clearTimeout(timeout)
       deadline.signal.removeEventListener("abort", abortFromCaller)
@@ -107,47 +114,63 @@ const createCommandDeadline = (deadline: UploadDeadline) => {
   }
 }
 
+const throwIfUploadDeadlineExpired = (deadline: UploadDeadline) => {
+  deadline.signal.throwIfAborted()
+  if (Date.now() >= deadline.deadlineAt) {
+    throw new Error("Upload operation deadline exceeded")
+  }
+}
+
 const runUntilDeadline = async <T>(
   operation: (signal: AbortSignal) => Promise<T>,
   deadline: UploadDeadline,
   cleanupPath: string,
 ): Promise<T> => {
+  throwIfUploadDeadlineExpired(deadline)
   const commandDeadline = createCommandDeadline(deadline)
   let removeAbortListener = () => undefined
+  const indeterminateError = () =>
+    new RecoverableUploadCommandIndeterminateError(
+      cleanupPath,
+      commandDeadline.signal.reason,
+    )
   try {
+    commandDeadline.abortIfExpired()
     commandDeadline.signal.throwIfAborted()
-    const operationPromise = operation(commandDeadline.signal)
-    let operationSettled = false
-    operationPromise.then(
-      () => {
-        operationSettled = true
+    const operationPromise = operation(commandDeadline.signal).then(
+      (result) => {
+        commandDeadline.abortIfExpired()
+        if (commandDeadline.signal.aborted) {
+          throw indeterminateError()
+        }
+        return result
       },
-      () => {
-        operationSettled = true
+      (error: unknown) => {
+        commandDeadline.abortIfExpired()
+        if (commandDeadline.signal.aborted) {
+          throw indeterminateError()
+        }
+        throw error
       },
     )
 
     const abortPromise = new Promise<never>((_resolve, reject) => {
-      const rejectIfUnsettled = () => {
-        queueMicrotask(() => {
-          if (!operationSettled) {
-            reject(
-              new RecoverableUploadCommandUnsettledError(
-                cleanupPath,
-                commandDeadline.signal.reason,
-              ),
-            )
-          }
-        })
-      }
+      const rejectAsIndeterminate = () => reject(indeterminateError())
       if (commandDeadline.signal.aborted) {
-        rejectIfUnsettled()
+        rejectAsIndeterminate()
       } else {
-        commandDeadline.signal.addEventListener("abort", rejectIfUnsettled, {
-          once: true,
-        })
+        commandDeadline.signal.addEventListener(
+          "abort",
+          rejectAsIndeterminate,
+          {
+            once: true,
+          },
+        )
         removeAbortListener = () => {
-          commandDeadline.signal.removeEventListener("abort", rejectIfUnsettled)
+          commandDeadline.signal.removeEventListener(
+            "abort",
+            rejectAsIndeterminate,
+          )
         }
       }
     })
@@ -324,7 +347,7 @@ export class Uploader {
 
     const cleanupErrors: unknown[] = []
     const cleanupRequired = new Set<string>()
-    if (operationError instanceof RecoverableUploadCommandUnsettledError) {
+    if (operationError instanceof RecoverableUploadCommandIndeterminateError) {
       cleanupRequired.add(operationError.cleanupPath)
     }
     try {
@@ -332,6 +355,15 @@ export class Uploader {
     } catch (error) {
       cleanupErrors.push(error)
       cleanupRequired.add(stagingPath)
+    }
+
+    if (!operationFailed) {
+      try {
+        throwIfUploadDeadlineExpired(deadline)
+      } catch (error) {
+        operationFailed = true
+        operationError = error
+      }
     }
 
     if (promotionAttempted && (operationFailed || cleanupErrors.length > 0)) {
@@ -345,7 +377,7 @@ export class Uploader {
 
     if (
       cleanupErrors.length > 0 ||
-      operationError instanceof RecoverableUploadCommandUnsettledError
+      operationError instanceof RecoverableUploadCommandIndeterminateError
     ) {
       const reconciliation = {
         cleanupRequired: [...cleanupRequired],
