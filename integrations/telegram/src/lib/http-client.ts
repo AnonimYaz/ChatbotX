@@ -12,6 +12,7 @@ import { logger } from "./logger"
 
 type GetOptions = {
   searchParams?: Record<string, string>
+  signal?: AbortSignal
 }
 
 type PostOptions = {

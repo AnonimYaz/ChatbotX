@@ -281,6 +281,7 @@ describe("receiveMessage", () => {
     expect(mocks.getTelegramFileUrl).toHaveBeenCalledWith(
       { secretText: "telegram-token" },
       "large-photo",
+      expect.any(AbortSignal),
     )
     expect(fetchMock).toHaveBeenCalledWith(
       "https://cdn.example.com/telegram/photo.jpg",
@@ -293,6 +294,7 @@ describe("receiveMessage", () => {
         ACL: "public-read",
         ContentType: "image/jpeg",
       },
+      expect.any(AbortSignal),
     )
     expect(result.message).toEqual({
       sourceId: "13",
@@ -718,6 +720,100 @@ describe("receiveMessage", () => {
     expect(putObject).not.toHaveBeenCalled()
   })
 
+  test("bounds stalled Telegram file lookup within the per-file deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout")
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout")
+    const putObject = vi.fn()
+    const attachmentCtx = {
+      auth: { secretText: "telegram-token" },
+      storagePrefix: "telegram/incoming",
+      uploader: { putObject },
+    } as never
+    let lookupSignal: AbortSignal | undefined
+    mocks.getTelegramFileUrl.mockImplementation(
+      (_auth, _fileId, signal: AbortSignal) => {
+        lookupSignal = signal
+        return new Promise<string>((_resolve, reject) => {
+          signal.addEventListener("abort", () => {
+            reject(new Error("synthetic aborted lookup"))
+          })
+        })
+      },
+    )
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
+
+    const resultPromise = receiveAttachmentMessage(attachmentCtx, {
+      document: {
+        file_id: "stalled-lookup",
+        file_unique_id: "stalled-lookup-unique",
+      },
+    })
+
+    await vi.advanceTimersByTimeAsync(TELEGRAM_INCOMING_FILE_DEADLINE_MS)
+    const result = await resultPromise
+
+    expect(lookupSignal?.aborted).toBe(true)
+    expect(setTimeoutSpy).toHaveBeenCalledTimes(1)
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(1)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(putObject).not.toHaveBeenCalled()
+    expect(result.message?.attachments).toEqual([])
+
+    await vi.advanceTimersByTimeAsync(TELEGRAM_INCOMING_FILE_DEADLINE_MS)
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(putObject).not.toHaveBeenCalled()
+  })
+
+  test("bounds stalled upload within the same per-file deadline", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout")
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout")
+    mocks.getTelegramFileUrl.mockResolvedValue(
+      "https://telegram-files.example/stalled-upload",
+    )
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => new Response(Uint8Array.of(1, 2, 3))),
+    )
+    let uploadSignal: AbortSignal | undefined
+    let completedUploads = 0
+    const putObject = vi.fn((_path, _body, _options, signal: AbortSignal) => {
+      uploadSignal = signal
+      return new Promise<void>((_resolve, reject) => {
+        signal.addEventListener("abort", () => {
+          reject(new Error("synthetic aborted upload"))
+        })
+      }).then(() => {
+        completedUploads += 1
+      })
+    })
+    const attachmentCtx = {
+      auth: { secretText: "telegram-token" },
+      storagePrefix: "telegram/incoming",
+      uploader: { putObject },
+    } as never
+
+    const resultPromise = receiveAttachmentMessage(attachmentCtx, {
+      document: {
+        file_id: "stalled-upload",
+        file_unique_id: "stalled-upload-unique",
+      },
+    })
+    await vi.advanceTimersByTimeAsync(TELEGRAM_INCOMING_FILE_DEADLINE_MS)
+    const result = await resultPromise
+
+    expect(uploadSignal?.aborted).toBe(true)
+    expect(setTimeoutSpy).toHaveBeenCalledTimes(1)
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(1)
+    expect(result.message?.attachments).toEqual([])
+    expect(completedUploads).toBe(0)
+
+    await vi.advanceTimersByTimeAsync(TELEGRAM_INCOMING_FILE_DEADLINE_MS)
+    expect(completedUploads).toBe(0)
+  })
+
   test("aborts stalled response headers and continues to the next source", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     const putObject = vi.fn()
@@ -907,6 +1003,7 @@ describe("receiveMessage", () => {
       expect.stringMatching(telegramIncomingPathPattern),
       Buffer.from([4, 5]),
       { ACL: "public-read", ContentType: "image/jpeg" },
+      expect.any(AbortSignal),
     )
     expect(result.message?.attachments).toEqual([
       expect.objectContaining({ mimeType: "image/jpeg", size: 2 }),
@@ -954,6 +1051,7 @@ describe("receiveMessage", () => {
       expect.stringMatching(telegramIncomingPathPattern),
       Buffer.from([1, 2, 3, 4]),
       { ACL: "public-read", ContentType: "application/pdf" },
+      expect.any(AbortSignal),
     )
     expect(result.message?.attachments).toEqual([
       expect.objectContaining({ mimeType: "application/pdf", size: 4 }),

@@ -71,6 +71,7 @@ export class Uploader {
     path: string,
     body: string | Uint8Array | Buffer | Readable,
     options?: Partial<PutObjectCommandInput>,
+    signal?: AbortSignal,
   ) {
     const command = new PutObjectCommand({
       Bucket: this.#bucketName,
@@ -79,7 +80,9 @@ export class Uploader {
       ...options,
     })
 
-    return await this.#client.send(command)
+    return signal
+      ? await this.#client.send(command, { abortSignal: signal })
+      : await this.#client.send(command)
   }
 
   async getPresignedUpload(filePath: string): Promise<string> {

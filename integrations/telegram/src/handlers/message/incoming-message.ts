@@ -380,7 +380,7 @@ const TELEGRAM_MAX_INCOMING_FILE_BYTES = 20 * 1024 * 1024
 const TELEGRAM_MAX_INCOMING_ATTACHMENT_BYTES = 50 * 1024 * 1024
 export const TELEGRAM_INCOMING_FILE_DEADLINE_MS = 15_000
 
-const waitForTelegramDownload = <T>(
+const waitForTelegramFileWork = <T>(
   operation: Promise<T>,
   signal: AbortSignal,
 ): Promise<T> =>
@@ -547,15 +547,6 @@ const downloadAndUploadFile = async (
       }
     }
 
-    const fileUrl = await getTelegramFileUrl(ctx.auth, fileId)
-    if (!fileUrl) {
-      return {
-        attachment: null,
-        aggregateLimitExceeded: false,
-        consumedBytes,
-      }
-    }
-
     const maximumBytes = Math.min(
       TELEGRAM_MAX_INCOMING_FILE_BYTES,
       remainingAggregateBytes,
@@ -578,7 +569,19 @@ const downloadAndUploadFile = async (
     let byteLength = 0
 
     try {
-      const response = await waitForTelegramDownload(
+      const fileUrl = await waitForTelegramFileWork(
+        getTelegramFileUrl(ctx.auth, fileId, controller.signal),
+        controller.signal,
+      )
+      if (!fileUrl) {
+        return {
+          attachment: null,
+          aggregateLimitExceeded: false,
+          consumedBytes,
+        }
+      }
+
+      const response = await waitForTelegramFileWork(
         fetch(fileUrl, { signal: controller.signal }),
         controller.signal,
       )
@@ -619,7 +622,7 @@ const downloadAndUploadFile = async (
       reader = response.body.getReader()
       const chunks: Uint8Array[] = []
       while (true) {
-        const { done, value } = await waitForTelegramDownload(
+        const { done, value } = await waitForTelegramFileWork(
           reader.read(),
           controller.signal,
         )
@@ -643,35 +646,35 @@ const downloadAndUploadFile = async (
         consumedBytes = byteLength
       }
       bytes = Buffer.concat(chunks, byteLength)
-    } finally {
-      clearTimeout(deadlineTimer)
-      cancelReader()
-    }
+      const originPath = `${ctx.storagePrefix}/${createId()}`
 
-    if (!bytes) {
+      await waitForTelegramFileWork(
+        uploader.putObject(
+          originPath,
+          bytes,
+          {
+            ACL: "public-read",
+            ContentType: mimeType,
+          },
+          controller.signal,
+        ),
+        controller.signal,
+      )
+
       return {
-        attachment: null,
+        attachment: {
+          sourceId: createId(),
+          originPath,
+          fileType: guessFileTypeFromMimeType(mimeType),
+          mimeType,
+          size: byteLength,
+        },
         aggregateLimitExceeded: false,
         consumedBytes,
       }
-    }
-    const originPath = `${ctx.storagePrefix}/${createId()}`
-
-    await uploader.putObject(originPath, bytes, {
-      ACL: "public-read",
-      ContentType: mimeType,
-    })
-
-    return {
-      attachment: {
-        sourceId: createId(),
-        originPath,
-        fileType: guessFileTypeFromMimeType(mimeType),
-        mimeType,
-        size: byteLength,
-      },
-      aggregateLimitExceeded: false,
-      consumedBytes,
+    } finally {
+      clearTimeout(deadlineTimer)
+      cancelReader()
     }
   } catch {
     logger.error("downloadAndUploadFile error")

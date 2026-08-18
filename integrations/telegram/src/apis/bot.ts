@@ -221,13 +221,17 @@ export const registerWebhook = ({
 export const getTelegramFileUrl = async (
   auth: TelegramAuthValue,
   fileId: string,
+  signal?: AbortSignal,
 ): Promise<string | undefined> => {
   try {
     return await rescue("getFile", async () => {
       const client = createTelegramClient(auth.secretText)
       const response = await client.get<
         TelegramApiResponse<TelegramGetFileResponse>
-      >("getFile", { searchParams: { file_id: fileId } })
+      >("getFile", {
+        searchParams: { file_id: fileId },
+        ...(signal ? { signal } : {}),
+      })
       const filePath = response.result.file_path
       if (!filePath) {
         return

@@ -1,9 +1,11 @@
 import { beforeEach, describe, expect, test, vi } from "vitest"
 
 const mocks = vi.hoisted(() => {
+  const get = vi.fn()
   const post = vi.fn()
   return {
-    createTelegramClient: vi.fn(() => ({ post })),
+    createTelegramClient: vi.fn(() => ({ get, post })),
+    get,
     post,
   }
 })
@@ -21,6 +23,7 @@ vi.mock("../src/lib/logger", () => ({
 
 import {
   getCustomEmojiStickers,
+  getTelegramFileUrl,
   sendTelegramAnimation,
   sendTelegramAudio,
   sendTelegramDocument,
@@ -51,10 +54,31 @@ const auth = {
 
 beforeEach(() => {
   mocks.createTelegramClient.mockClear()
+  mocks.get.mockReset()
   mocks.post.mockReset()
 })
 
 describe("Telegram Bot API transport", () => {
+  test("passes the caller abort signal to getFile", async () => {
+    const controller = new AbortController()
+    mocks.get.mockResolvedValueOnce({
+      ok: true,
+      result: { file_path: "documents/example.pdf" },
+    })
+
+    const result = await getTelegramFileUrl(
+      auth,
+      "telegram-file-id",
+      controller.signal,
+    )
+
+    expect(result).toContain("documents/example.pdf")
+    expect(mocks.get).toHaveBeenCalledWith("getFile", {
+      searchParams: { file_id: "telegram-file-id" },
+      signal: controller.signal,
+    })
+  })
+
   test("preserves the legacy sendMessage payload when modern options are absent", async () => {
     const payload: TelegramSendMessageRequest = {
       chat_id: "legacy-chat",
