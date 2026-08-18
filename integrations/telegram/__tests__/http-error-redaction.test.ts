@@ -21,7 +21,10 @@ import {
   TelegramWebhookException,
 } from "../src/exception"
 import { mapToChannelError } from "../src/lib/error-mapper"
-import { sanitizeTelegramStructuredMetadata } from "../src/lib/error-sanitizer"
+import {
+  redactTelegramBotTokens,
+  sanitizeTelegramStructuredMetadata,
+} from "../src/lib/error-sanitizer"
 
 const SYNTHETIC_BOT_TOKEN = "123456789:TEST_ONLY_FAKE_SECRET"
 const BARE_SYNTHETIC_BOT_TOKEN = SYNTHETIC_BOT_TOKEN
@@ -55,6 +58,16 @@ afterEach(() => {
 })
 
 describe("Telegram HTTP error redaction", () => {
+  test("redacts bare tokens adjacent to leading word characters", () => {
+    expect(
+      [
+        `x${BARE_SYNTHETIC_BOT_TOKEN}`,
+        `_${BARE_SYNTHETIC_BOT_TOKEN}`,
+        `prefixbot${BARE_SYNTHETIC_BOT_TOKEN}`,
+      ].map(redactTelegramBotTokens),
+    ).toEqual(["xbot[REDACTED]", "_bot[REDACTED]", "prefixbot[REDACTED]"])
+  })
+
   test("keeps Telegram error mapping usable without exposing the bot token", async () => {
     const fetchMock = vi.fn(
       async () =>

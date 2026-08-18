@@ -2,7 +2,7 @@ const REDACTED_BOT_TOKEN = "bot[REDACTED]"
 const TELEGRAM_BOT_URL_TOKEN =
   /((?:https?:\/\/)?api\.telegram\.org\/(?:file\/)?)(bot[^/\s?#]+)/giu
 const BARE_TELEGRAM_BOT_TOKEN =
-  /\b(?:bot)?\d{5,20}:[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/giu
+  /(?<!\d)(?:bot)?\d{5,20}:[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/giu
 const TELEGRAM_ENDPOINT = /^[a-z][a-z0-9_]*$/iu
 const HTTP_METHOD = /^[a-z]+$/iu
 
