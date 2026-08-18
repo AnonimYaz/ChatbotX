@@ -1,8 +1,8 @@
 import { receiveMessage } from "./incoming-message"
-import { sendFlowStep, sendMessage } from "./outgoing-message"
+import { sendCanonicalFlowStep, sendCanonicalMessage } from "./outgoing-message"
 
 export const messageHandlers = {
   receiveMessage,
-  sendMessage,
-  sendFlowStep,
+  sendMessage: sendCanonicalMessage,
+  sendFlowStep: sendCanonicalFlowStep,
 }

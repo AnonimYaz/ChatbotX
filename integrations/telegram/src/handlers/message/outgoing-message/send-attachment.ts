@@ -13,6 +13,7 @@ import type {
   TelegramSendPhotoRequest,
   TelegramSendVideoRequest,
 } from "../../../schema"
+import type { TelegramOutboundMetadataPlan } from "./metadata-preflight"
 import {
   buildCanonicalInlineButton,
   buildInlineButton,
@@ -35,11 +36,18 @@ const buildButtons = (
       | SendVideoStepSchema
     >["sendFlowStep"]
   >[0],
+  plan?: TelegramOutboundMetadataPlan | null,
 ) => [
   ...props.data.step.buttons.map((button) =>
-    buildInlineButton({ flowId: props.data.flowId, button }),
+    buildInlineButton({
+      flowId: props.data.flowId,
+      button,
+      appearance: plan?.appearances.get(button),
+    }),
   ),
-  ...(props.data.quickReplies ?? []).map(buildCanonicalInlineButton),
+  ...(props.data.quickReplies ?? []).map((button) =>
+    buildCanonicalInlineButton(button, plan?.appearances.get(button)),
+  ),
 ]
 
 const buildReplyMarkup = (
@@ -54,6 +62,7 @@ export function* convertFlowStepImage(
   props: Parameters<
     MessageHandlers<TelegramAuthValue, SendImageStepSchema>["sendFlowStep"]
   >[0],
+  plan?: TelegramOutboundMetadataPlan | null,
 ): Generator<TelegramSendPhotoRequest> {
   const {
     data: { step, contact },
@@ -63,8 +72,11 @@ export function* convertFlowStepImage(
     return
   }
 
-  const options = getTelegramOptions(step)
-  const buttons = buildButtons(props)
+  const options =
+    plan === null
+      ? undefined
+      : (plan?.options.get(step) ?? getTelegramOptions(step))
+  const buttons = buildButtons(props, plan)
   yield buildTelegramMediaPayload({
     chatId,
     kind: "photo",
@@ -79,6 +91,7 @@ export function* convertFlowStepVideo(
   props: Parameters<
     MessageHandlers<TelegramAuthValue, SendVideoStepSchema>["sendFlowStep"]
   >[0],
+  plan?: TelegramOutboundMetadataPlan | null,
 ): Generator<TelegramSendVideoRequest> {
   const {
     data: { step, contact },
@@ -88,8 +101,11 @@ export function* convertFlowStepVideo(
     return
   }
 
-  const options = getTelegramOptions(step)
-  const buttons = buildButtons(props)
+  const options =
+    plan === null
+      ? undefined
+      : (plan?.options.get(step) ?? getTelegramOptions(step))
+  const buttons = buildButtons(props, plan)
   yield buildTelegramMediaPayload({
     chatId,
     kind: "video",
@@ -105,6 +121,7 @@ export function* convertFlowStepAudio(
   props: Parameters<
     MessageHandlers<TelegramAuthValue, SendAudioStepSchema>["sendFlowStep"]
   >[0],
+  plan?: TelegramOutboundMetadataPlan | null,
 ): Generator<TelegramSendAudioRequest> {
   const {
     data: { step, contact },
@@ -114,8 +131,11 @@ export function* convertFlowStepAudio(
     return
   }
 
-  const options = getTelegramOptions(step)
-  const buttons = buildButtons(props)
+  const options =
+    plan === null
+      ? undefined
+      : (plan?.options.get(step) ?? getTelegramOptions(step))
+  const buttons = buildButtons(props, plan)
   yield buildTelegramMediaPayload({
     chatId,
     kind: "audio",
@@ -130,6 +150,7 @@ export function* convertFlowStepFile(
   props: Parameters<
     MessageHandlers<TelegramAuthValue, SendFileStepSchema>["sendFlowStep"]
   >[0],
+  plan?: TelegramOutboundMetadataPlan | null,
 ): Generator<TelegramSendDocumentRequest> {
   const {
     data: { step, contact },
@@ -139,8 +160,11 @@ export function* convertFlowStepFile(
     return
   }
 
-  const options = getTelegramOptions(step)
-  const buttons = buildButtons(props)
+  const options =
+    plan === null
+      ? undefined
+      : (plan?.options.get(step) ?? getTelegramOptions(step))
+  const buttons = buildButtons(props, plan)
   yield buildTelegramMediaPayload({
     chatId,
     kind: "document",

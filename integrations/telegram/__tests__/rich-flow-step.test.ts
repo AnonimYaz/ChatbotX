@@ -22,6 +22,7 @@ vi.mock("../src/lib/logger", () => ({
   },
 }))
 
+import { messageHandlers } from "../src/handlers/message"
 import { sendFlowStep } from "../src/handlers/message/outgoing-message"
 import {
   convertFlowStepAudio,
@@ -41,7 +42,7 @@ const sendStep = (
   quickReplies?: readonly Record<string, unknown>[],
   contactOverride: Record<string, unknown> = contact,
 ) =>
-  sendFlowStep({
+  messageHandlers.sendFlowStep({
     ctx: { auth },
     data: {
       contact: contactOverride,
@@ -77,17 +78,21 @@ describe("Telegram rich flow steps", () => {
     telegram: unknown,
     sourceId = "42",
   ) => {
-    const result = await sendStep(
-      {
-        id: "atomic-flow",
-        stepType: "sendText",
-        text: "Atomic flow fallback",
-        buttons: [],
-        telegram,
+    const result = await sendFlowStep({
+      ctx: { auth },
+      data: {
+        contact: { id: "contact-atomic", sourceId },
+        flowId: "flow-1",
+        flowVersionId: "flow-version-1",
+        step: {
+          id: "atomic-flow",
+          stepType: "sendText",
+          text: "Atomic flow fallback",
+          buttons: [],
+          telegram,
+        },
       },
-      undefined,
-      { id: "contact-atomic", sourceId },
-    )
+    } as never)
     expect(mocks.sendTelegramMessage).toHaveBeenCalledTimes(1)
     expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
       chat_id: sourceId,
@@ -415,6 +420,48 @@ describe("Telegram rich flow steps", () => {
 
     expect(mocks.sendTelegramMessage).not.toHaveBeenCalled()
     expect(result).toEqual({ messageIds: [] })
+  })
+
+  test("the direct lower-level seam never inspects nested flow-button metadata", async () => {
+    let getterCalls = 0
+    const button = {
+      id: "legacy",
+      label: "Legacy",
+      buttonType: null,
+      beforeStep: null,
+      steps: [],
+    }
+    Object.defineProperty(button, "telegram", {
+      enumerable: true,
+      get() {
+        getterCalls += 1
+        return { style: "success" }
+      },
+    })
+
+    await sendFlowStep({
+      ctx: { auth },
+      data: {
+        contact,
+        flowId: "flow-1",
+        flowVersionId: "flow-version-1",
+        step: {
+          id: "legacy-direct",
+          stepType: "sendText",
+          text: "Legacy direct",
+          buttons: [button],
+        },
+      },
+    } as never)
+
+    expect(getterCalls).toBe(0)
+    expect(mocks.sendTelegramMessage.mock.calls[0]?.[1]).toMatchObject({
+      reply_markup: {
+        inline_keyboard: [
+          [{ callback_data: "flow-1::legacy", text: "Legacy" }],
+        ],
+      },
+    })
   })
 
   test("uses already-resolved HTML exactly and preserves inline button actions and appearance", async () => {
@@ -752,6 +799,70 @@ describe("Telegram rich flow steps", () => {
       parse_mode: "HTML",
       link_preview_options: { is_disabled: true },
       reply_markup: undefined,
+    })
+  })
+
+  test("drops every carousel enrichment when a later nested button is malformed", async () => {
+    await sendStep({
+      id: "atomic-carousel",
+      stepType: "sendCarousel",
+      cards: [
+        {
+          id: "valid-card",
+          stepType: "sendCard",
+          title: "Valid",
+          image: { url: "https://example.com/valid.jpg" },
+          telegram: { protectContent: true },
+          buttons: [
+            {
+              id: "valid-button",
+              label: "Valid action",
+              buttonType: null,
+              beforeStep: null,
+              steps: [],
+              telegram: { style: "success" },
+            },
+          ],
+        },
+        {
+          id: "invalid-card",
+          stepType: "sendCard",
+          title: "Invalid",
+          telegram: { protectContent: true },
+          buttons: [
+            {
+              id: "invalid-button",
+              label: "Invalid action",
+              buttonType: null,
+              beforeStep: null,
+              steps: [],
+              telegram: { style: "sparkly" },
+            },
+          ],
+        },
+      ],
+    })
+
+    expect(mocks.sendTelegramPhoto).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      photo: "https://example.com/valid.jpg",
+      caption: "Valid",
+      parse_mode: "HTML",
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "Valid action", callback_data: "flow-1::valid-button" }],
+        ],
+      },
+    })
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Invalid",
+      parse_mode: "HTML",
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "Invalid action", callback_data: "flow-1::invalid-button" }],
+        ],
+      },
     })
   })
 

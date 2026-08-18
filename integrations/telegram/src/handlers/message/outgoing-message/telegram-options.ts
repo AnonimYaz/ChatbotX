@@ -157,17 +157,6 @@ export const canonicalizeTelegramMetadata = (
         }
         output.push(visit(descriptor.value, depth + 1))
       }
-      // The numeric walk consumes the property budget before either native
-      // snapshot can allocate in proportion to attacker-controlled own keys.
-      // Proxies have already been rejected, so these snapshots cannot trap.
-      if (
-        Object.getOwnPropertyNames(current).length !== length + 1 ||
-        Object.getOwnPropertySymbols(current).length !== 0
-      ) {
-        throw new TypeError(
-          "Telegram metadata arrays contain hidden properties",
-        )
-      }
       return output
     }
 
@@ -175,7 +164,6 @@ export const canonicalizeTelegramMetadata = (
       throw new TypeError("Telegram metadata objects must be plain")
     }
     const output: UnknownRecord = {}
-    let ownEnumerableProperties = 0
     for (const key in current) {
       if (Object.hasOwn(current, key)) {
         if (properties >= MAX_TELEGRAM_PREFLIGHT_PROPERTIES) {
@@ -183,7 +171,7 @@ export const canonicalizeTelegramMetadata = (
         }
         const descriptor = Object.getOwnPropertyDescriptor(current, key)
         properties += 1
-        ownEnumerableProperties += 1
+
         if (DANGEROUS_KEYS.has(key)) {
           throw new TypeError("Telegram metadata contains a forbidden key")
         }
@@ -194,14 +182,6 @@ export const canonicalizeTelegramMetadata = (
       } else {
         throw new TypeError("Telegram metadata cannot inherit properties")
       }
-    }
-    // Proxy traps are excluded above. These native own-key snapshots happen only
-    // after bounded streaming capture, and are used solely to reject hidden keys.
-    if (
-      Object.getOwnPropertyNames(current).length !== ownEnumerableProperties ||
-      Object.getOwnPropertySymbols(current).length !== 0
-    ) {
-      throw new TypeError("Telegram metadata contains hidden properties")
     }
     return output
   }
@@ -262,28 +242,52 @@ const serializeValue = (value: unknown): unknown => {
 export const serializeTelegramObject = (value: UnknownRecord): UnknownRecord =>
   serializeValue(value) as UnknownRecord
 
-export const getTelegramOptions = (
+export type TelegramMetadataResult<T> =
+  | { state: "absent" }
+  | { state: "invalid" }
+  | { state: "valid"; value: T }
+
+export const inspectTelegramOptions = (
   carrier: unknown,
   entityText?: string,
-): TelegramOutgoingOptions | undefined => {
-  const canonical = canonicalizeTelegramMetadata(
-    readOwnTelegramMetadata(carrier, "telegram"),
-  )
+): TelegramMetadataResult<TelegramOutgoingOptions> => {
+  if (typeof carrier !== "object" || carrier === null || isProxy(carrier)) {
+    return { state: "invalid" }
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(carrier, "telegram")
+  if (
+    !descriptor ||
+    ("value" in descriptor && descriptor.value === undefined)
+  ) {
+    return { state: "absent" }
+  }
+  if (!(descriptor.enumerable && "value" in descriptor)) {
+    return { state: "invalid" }
+  }
+  const canonical = canonicalizeTelegramMetadata(descriptor.value)
   if (!canonical) {
-    return
+    return { state: "invalid" }
   }
   const options = telegramMessageOptionsSchema.safeParse(canonical)
   if (!options.success) {
-    return
+    return { state: "invalid" }
   }
   if (
     options.data.entities !== undefined &&
     entityText !== undefined &&
     !hasValidEntityRanges(entityText, options.data.entities)
   ) {
-    return
+    return { state: "invalid" }
   }
-  return options.data
+  return { state: "valid", value: options.data }
+}
+
+export const getTelegramOptions = (
+  carrier: unknown,
+  entityText?: string,
+): TelegramOutgoingOptions | undefined => {
+  const result = inspectTelegramOptions(carrier, entityText)
+  return result.state === "valid" ? result.value : undefined
 }
 
 const hasValidEntityRanges = (

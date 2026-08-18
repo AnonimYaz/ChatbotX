@@ -28,6 +28,11 @@ import { mapToChannelError } from "../../../lib/error-mapper"
 import { logger } from "../../../lib/logger"
 import type { TelegramAuthValue } from "../../../schema"
 import {
+  preflightFlowTelegramMetadata,
+  preflightManualTelegramMetadata,
+  type TelegramOutboundMetadataPlan,
+} from "./metadata-preflight"
+import {
   convertFlowStepAudio,
   convertFlowStepFile,
   convertFlowStepImage,
@@ -45,7 +50,6 @@ import { convertFlowStepText } from "./send-text"
 import {
   buildTelegramMediaPayload,
   buildTelegramTextPayload,
-  getTelegramOptions,
   isGifAttachment,
   prepareTelegramRichOutput,
   type TelegramOutgoingOptions,
@@ -59,11 +63,13 @@ type TelegramReplyMarkup =
 
 type TelegramSendOperation = () => Promise<number>
 
-const withoutOwnTelegram = <T extends object>(value: T): T => {
-  const descriptors = Object.getOwnPropertyDescriptors(value)
-  Reflect.deleteProperty(descriptors, "telegram")
-  return Object.create(Object.getPrototypeOf(value), descriptors) as T
-}
+const getPlannedOptions = (
+  plan: TelegramOutboundMetadataPlan | null,
+  carrier: unknown,
+): TelegramOutgoingOptions | undefined =>
+  typeof carrier === "object" && carrier !== null
+    ? plan?.options.get(carrier)
+    : undefined
 
 const wait = async (durationMs: number): Promise<void> => {
   await new Promise<void>((resolve) => {
@@ -108,34 +114,204 @@ const buildKeyboard = (
     : buildInlineKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)
 }
 
-export const sendMessage: MessageHandlers<TelegramAuthValue>["sendMessage"] =
-  async (props) => {
-    const {
-      ctx,
-      data: { contact, message, quickReplies },
-    } = props
+const sendMessageInternal = async (
+  props: Parameters<MessageHandlers<TelegramAuthValue>["sendMessage"]>[0],
+  preflight: boolean,
+): Promise<{ messageIds: string[] }> => {
+  const {
+    ctx,
+    data: { contact, message, quickReplies },
+  } = props
 
-    const chatId = contact.sourceId
-    if (typeof chatId !== "string" || chatId.trim().length === 0) {
-      return { messageIds: [] }
+  const chatId = contact.sourceId
+  if (typeof chatId !== "string" || chatId.trim().length === 0) {
+    return { messageIds: [] }
+  }
+
+  const messageIds: string[] = []
+
+  try {
+    const prepare = (
+      plan: TelegramOutboundMetadataPlan | null,
+    ): TelegramSendOperation[] => {
+      const operations: TelegramSendOperation[] = []
+      const options = getPlannedOptions(plan, message.contentAttributes)
+      const buttons = (quickReplies ?? []).map((button) =>
+        buildCanonicalInlineButton(button, plan?.appearances.get(button)),
+      )
+      const replyMarkup = buildKeyboard(buttons, options)
+
+      if (message.contentType === contentTypes.enum.text) {
+        if (options?.richMessage) {
+          const prepared = prepareTelegramRichOutput({
+            chatId,
+            options,
+            replyMarkup,
+            includeReplyMarkup: buttons.length > 0,
+          })
+          if (!prepared) {
+            throw new TypeError("Telegram rich output could not be prepared")
+          }
+          operations.push(() => sendRichOutput({ auth: ctx.auth, prepared }))
+        } else if (message.text || options?.html !== undefined) {
+          const payload = buildTelegramTextPayload({
+            chatId,
+            text: message.text ?? "",
+            options,
+            replyMarkup,
+            includeReplyMarkup: true,
+          }) as Parameters<typeof sendTelegramMessage>[1]
+          operations.push(() => sendTelegramMessage(ctx.auth, payload))
+        }
+
+        for (const [index, attachment] of (
+          message.attachments ?? []
+        ).entries()) {
+          const url = attachment.url as string
+          const commonPayload = {
+            chatId,
+            url,
+            options,
+            includeCaption: index === 0,
+          }
+
+          if (isGifAttachment(attachment)) {
+            const payload = buildTelegramMediaPayload({
+              ...commonPayload,
+              kind: "animation",
+            }) as Parameters<typeof sendTelegramAnimation>[1]
+            operations.push(() => sendTelegramAnimation(ctx.auth, payload))
+            continue
+          }
+
+          switch (attachment.fileType) {
+            case "image": {
+              const payload = buildTelegramMediaPayload({
+                ...commonPayload,
+                kind: "photo",
+              }) as Parameters<typeof sendTelegramPhoto>[1]
+              operations.push(() => sendTelegramPhoto(ctx.auth, payload))
+              break
+            }
+            case "video": {
+              const payload = buildTelegramMediaPayload({
+                ...commonPayload,
+                kind: "video",
+              }) as Parameters<typeof sendTelegramVideo>[1]
+              operations.push(() => sendTelegramVideo(ctx.auth, payload))
+              break
+            }
+            case "audio": {
+              const payload = buildTelegramMediaPayload({
+                ...commonPayload,
+                kind: "audio",
+              }) as Parameters<typeof sendTelegramAudio>[1]
+              operations.push(() => sendTelegramAudio(ctx.auth, payload))
+              break
+            }
+            default: {
+              const payload = buildTelegramMediaPayload({
+                ...commonPayload,
+                kind: "document",
+              }) as Parameters<typeof sendTelegramDocument>[1]
+              operations.push(() => sendTelegramDocument(ctx.auth, payload))
+              break
+            }
+          }
+        }
+      } else {
+        const payload = buildTelegramTextPayload({
+          chatId,
+          text: message.text ?? "not handled yet",
+          options,
+        }) as Parameters<typeof sendTelegramMessage>[1]
+        operations.push(() => sendTelegramMessage(ctx.auth, payload))
+      }
+
+      return operations
     }
 
-    const messageIds: string[] = []
-
+    const plan = preflight
+      ? preflightManualTelegramMetadata({
+          contentAttributes: message.contentAttributes,
+          quickReplies,
+          text: message.text ?? "",
+        })
+      : null
+    let operations: TelegramSendOperation[]
     try {
-      const configuredOptions = getTelegramOptions(
-        message.contentAttributes,
-        message.text ?? "",
-      )
-      const buttons = (quickReplies ?? []).map(buildCanonicalInlineButton)
-      const prepare = (
-        options?: TelegramOutgoingOptions,
-      ): TelegramSendOperation[] => {
-        const operations: TelegramSendOperation[] = []
-        const replyMarkup = buildKeyboard(buttons, options)
+      operations = prepare(plan)
+    } catch {
+      operations = prepare(null)
+    }
 
-        if (message.contentType === contentTypes.enum.text) {
+    for (const operation of operations) {
+      const messageId = await operation()
+      messageIds.push(String(messageId))
+    }
+  } catch (error) {
+    logger.error(error, "An error occurred while sending the message")
+    throw mapToChannelError(error)
+  }
+
+  return {
+    messageIds,
+  }
+}
+
+// Direct imports are a legacy/lower-level seam used by converter tests. They
+// deliberately receive a null plan, so arbitrary callers cannot opt into a
+// partial nested Telegram-metadata walk. The registered messageHandlers entry
+// uses the canonical worker-DTO boundary instead.
+export const sendMessage: MessageHandlers<TelegramAuthValue>["sendMessage"] = (
+  props,
+) => sendMessageInternal(props, false)
+
+export const sendCanonicalMessage: MessageHandlers<TelegramAuthValue>["sendMessage"] =
+  (props) => sendMessageInternal(props, true)
+
+const sendFlowStepInternal = async (
+  props: Parameters<MessageHandlers<TelegramAuthValue>["sendFlowStep"]>[0],
+  preflight: boolean,
+): Promise<{ messageIds: string[] }> => {
+  const {
+    ctx,
+    data: { contact, step },
+  } = props
+
+  const chatId = contact.sourceId
+  if (typeof chatId !== "string" || chatId.trim().length === 0) {
+    return { messageIds: [] }
+  }
+
+  const messageIds: string[] = []
+
+  try {
+    const prepare = (
+      plan: TelegramOutboundMetadataPlan | null,
+    ): TelegramSendOperation[] => {
+      const operations: TelegramSendOperation[] = []
+
+      switch (step.stepType) {
+        case stepTypes.enum.sendText: {
+          const options = plan?.options.get(step)
           if (options?.richMessage) {
+            const buttons = [
+              ...step.buttons.map((button) =>
+                buildInlineButton({
+                  flowId: props.data.flowId,
+                  button,
+                  appearance: plan?.appearances.get(button),
+                }),
+              ),
+              ...(props.data.quickReplies ?? []).map((button) =>
+                buildCanonicalInlineButton(
+                  button,
+                  plan?.appearances.get(button),
+                ),
+              ),
+            ]
+            const replyMarkup = buildKeyboard(buttons, options)
             const prepared = prepareTelegramRichOutput({
               chatId,
               options,
@@ -146,314 +322,182 @@ export const sendMessage: MessageHandlers<TelegramAuthValue>["sendMessage"] =
               throw new TypeError("Telegram rich output could not be prepared")
             }
             operations.push(() => sendRichOutput({ auth: ctx.auth, prepared }))
-          } else if (message.text || options?.html !== undefined) {
-            const payload = buildTelegramTextPayload({
-              chatId,
-              text: message.text ?? "",
-              options,
-              replyMarkup,
-              includeReplyMarkup: true,
-            }) as Parameters<typeof sendTelegramMessage>[1]
-            operations.push(() => sendTelegramMessage(ctx.auth, payload))
-          }
-
-          for (const [index, attachment] of (
-            message.attachments ?? []
-          ).entries()) {
-            const url = attachment.url as string
-            const commonPayload = {
-              chatId,
-              url,
-              options,
-              includeCaption: index === 0,
-            }
-
-            if (isGifAttachment(attachment)) {
-              const payload = buildTelegramMediaPayload({
-                ...commonPayload,
-                kind: "animation",
-              }) as Parameters<typeof sendTelegramAnimation>[1]
-              operations.push(() => sendTelegramAnimation(ctx.auth, payload))
-              continue
-            }
-
-            switch (attachment.fileType) {
-              case "image": {
-                const payload = buildTelegramMediaPayload({
-                  ...commonPayload,
-                  kind: "photo",
-                }) as Parameters<typeof sendTelegramPhoto>[1]
-                operations.push(() => sendTelegramPhoto(ctx.auth, payload))
-                break
-              }
-              case "video": {
-                const payload = buildTelegramMediaPayload({
-                  ...commonPayload,
-                  kind: "video",
-                }) as Parameters<typeof sendTelegramVideo>[1]
-                operations.push(() => sendTelegramVideo(ctx.auth, payload))
-                break
-              }
-              case "audio": {
-                const payload = buildTelegramMediaPayload({
-                  ...commonPayload,
-                  kind: "audio",
-                }) as Parameters<typeof sendTelegramAudio>[1]
-                operations.push(() => sendTelegramAudio(ctx.auth, payload))
-                break
-              }
-              default: {
-                const payload = buildTelegramMediaPayload({
-                  ...commonPayload,
-                  kind: "document",
-                }) as Parameters<typeof sendTelegramDocument>[1]
-                operations.push(() => sendTelegramDocument(ctx.auth, payload))
-                break
-              }
-            }
-          }
-        } else {
-          const payload = buildTelegramTextPayload({
-            chatId,
-            text: message.text ?? "not handled yet",
-            options,
-          }) as Parameters<typeof sendTelegramMessage>[1]
-          operations.push(() => sendTelegramMessage(ctx.auth, payload))
-        }
-
-        return operations
-      }
-
-      let operations: TelegramSendOperation[]
-      try {
-        operations = prepare(configuredOptions)
-      } catch {
-        operations = prepare()
-      }
-
-      for (const operation of operations) {
-        const messageId = await operation()
-        messageIds.push(String(messageId))
-      }
-    } catch (error) {
-      logger.error(error, "An error occurred while sending the message")
-      throw mapToChannelError(error)
-    }
-
-    return {
-      messageIds,
-    }
-  }
-
-export const sendFlowStep: MessageHandlers<TelegramAuthValue>["sendFlowStep"] =
-  async (props) => {
-    const {
-      ctx,
-      data: { contact, step },
-    } = props
-
-    const chatId = contact.sourceId
-    if (typeof chatId !== "string" || chatId.trim().length === 0) {
-      return { messageIds: [] }
-    }
-
-    const messageIds: string[] = []
-
-    try {
-      const prepare = (legacy: boolean): TelegramSendOperation[] => {
-        const operations: TelegramSendOperation[] = []
-        const legacyProps = legacy
-          ? ({
-              ...props,
-              data: { ...props.data, step: withoutOwnTelegram(step) },
-            } as typeof props)
-          : props
-
-        switch (step.stepType) {
-          case stepTypes.enum.sendText: {
-            const options = legacy
-              ? undefined
-              : getTelegramOptions(step, step.text)
-            if (options?.richMessage) {
-              const buttons = [
-                ...step.buttons.map((button) =>
-                  buildInlineButton({ flowId: props.data.flowId, button }),
-                ),
-                ...(props.data.quickReplies ?? []).map(
-                  buildCanonicalInlineButton,
-                ),
-              ]
-              const replyMarkup = buildKeyboard(buttons, options)
-              const prepared = prepareTelegramRichOutput({
-                chatId,
-                options,
-                replyMarkup,
-                includeReplyMarkup: buttons.length > 0,
-              })
-              if (!prepared) {
-                throw new TypeError(
-                  "Telegram rich output could not be prepared",
-                )
-              }
-              operations.push(() =>
-                sendRichOutput({ auth: ctx.auth, prepared }),
-              )
-            } else {
-              const payloads = Array.from(
-                convertFlowStepText(
-                  legacyProps as Parameters<
-                    MessageHandlers<
-                      TelegramAuthValue,
-                      SendTextStepSchema
-                    >["sendFlowStep"]
-                  >[0],
-                ),
-              )
-              for (const payload of payloads) {
-                operations.push(() => sendTelegramMessage(ctx.auth, payload))
-              }
-            }
-            break
-          }
-          case stepTypes.enum.sendImage: {
+          } else {
             const payloads = Array.from(
-              convertFlowStepImage(
-                legacyProps as Parameters<
+              convertFlowStepText(
+                props as Parameters<
                   MessageHandlers<
                     TelegramAuthValue,
-                    SendImageStepSchema
+                    SendTextStepSchema
                   >["sendFlowStep"]
                 >[0],
-              ),
-            )
-            for (const payload of payloads) {
-              operations.push(() => sendTelegramPhoto(ctx.auth, payload))
-            }
-            break
-          }
-          case stepTypes.enum.sendVideo: {
-            const payloads = Array.from(
-              convertFlowStepVideo(
-                legacyProps as Parameters<
-                  MessageHandlers<
-                    TelegramAuthValue,
-                    SendVideoStepSchema
-                  >["sendFlowStep"]
-                >[0],
-              ),
-            )
-            for (const payload of payloads) {
-              operations.push(() => sendTelegramVideo(ctx.auth, payload))
-            }
-            break
-          }
-          case stepTypes.enum.sendAudio: {
-            const payloads = Array.from(
-              convertFlowStepAudio(
-                legacyProps as Parameters<
-                  MessageHandlers<
-                    TelegramAuthValue,
-                    SendAudioStepSchema
-                  >["sendFlowStep"]
-                >[0],
-              ),
-            )
-            for (const payload of payloads) {
-              operations.push(() => sendTelegramAudio(ctx.auth, payload))
-            }
-            break
-          }
-          case stepTypes.enum.sendFile: {
-            const payloads = Array.from(
-              convertFlowStepFile(
-                legacyProps as Parameters<
-                  MessageHandlers<
-                    TelegramAuthValue,
-                    SendFileStepSchema
-                  >["sendFlowStep"]
-                >[0],
-              ),
-            )
-            for (const payload of payloads) {
-              operations.push(() => sendTelegramDocument(ctx.auth, payload))
-            }
-            break
-          }
-          case stepTypes.enum.sendGif: {
-            if ("url" in step) {
-              const options = legacy ? undefined : getTelegramOptions(step)
-              const buttons = (props.data.quickReplies ?? []).map(
-                buildCanonicalInlineButton,
-              )
-              const payload = buildTelegramMediaPayload({
-                chatId,
-                kind: "animation",
-                url: step.url as string,
-                options,
-                replyMarkup: buildKeyboard(buttons, options),
-                includeReplyMarkup: buttons.length > 0,
-              }) as Parameters<typeof sendTelegramAnimation>[1]
-              operations.push(() => sendTelegramAnimation(ctx.auth, payload))
-            }
-            break
-          }
-          case stepTypes.enum.sendQuickReply: {
-            const payloads = Array.from(
-              convertFlowStepQuickReply(
-                legacyProps as Parameters<
-                  MessageHandlers<
-                    TelegramAuthValue,
-                    SendQuickReplyStepSchema
-                  >["sendFlowStep"]
-                >[0],
+                plan,
               ),
             )
             for (const payload of payloads) {
               operations.push(() => sendTelegramMessage(ctx.auth, payload))
             }
-            break
           }
-          case stepTypes.enum.sendCarousel: {
-            const carouselProps = props as SendFlowStepProps<
-              TelegramAuthValue,
-              SendCarouselStepSchema
-            >
-            const payloads = Array.from(
-              convertFlowStepCarousel(carouselProps, legacy ? null : undefined),
-            )
-            for (const payload of payloads) {
-              if ("photo" in payload) {
-                operations.push(() => sendTelegramPhoto(ctx.auth, payload))
-              } else {
-                operations.push(() => sendTelegramMessage(ctx.auth, payload))
-              }
-            }
-            break
-          }
-          default:
-            break
+          break
         }
-
-        return operations
+        case stepTypes.enum.sendImage: {
+          const payloads = Array.from(
+            convertFlowStepImage(
+              props as Parameters<
+                MessageHandlers<
+                  TelegramAuthValue,
+                  SendImageStepSchema
+                >["sendFlowStep"]
+              >[0],
+              plan,
+            ),
+          )
+          for (const payload of payloads) {
+            operations.push(() => sendTelegramPhoto(ctx.auth, payload))
+          }
+          break
+        }
+        case stepTypes.enum.sendVideo: {
+          const payloads = Array.from(
+            convertFlowStepVideo(
+              props as Parameters<
+                MessageHandlers<
+                  TelegramAuthValue,
+                  SendVideoStepSchema
+                >["sendFlowStep"]
+              >[0],
+              plan,
+            ),
+          )
+          for (const payload of payloads) {
+            operations.push(() => sendTelegramVideo(ctx.auth, payload))
+          }
+          break
+        }
+        case stepTypes.enum.sendAudio: {
+          const payloads = Array.from(
+            convertFlowStepAudio(
+              props as Parameters<
+                MessageHandlers<
+                  TelegramAuthValue,
+                  SendAudioStepSchema
+                >["sendFlowStep"]
+              >[0],
+              plan,
+            ),
+          )
+          for (const payload of payloads) {
+            operations.push(() => sendTelegramAudio(ctx.auth, payload))
+          }
+          break
+        }
+        case stepTypes.enum.sendFile: {
+          const payloads = Array.from(
+            convertFlowStepFile(
+              props as Parameters<
+                MessageHandlers<
+                  TelegramAuthValue,
+                  SendFileStepSchema
+                >["sendFlowStep"]
+              >[0],
+              plan,
+            ),
+          )
+          for (const payload of payloads) {
+            operations.push(() => sendTelegramDocument(ctx.auth, payload))
+          }
+          break
+        }
+        case stepTypes.enum.sendGif: {
+          if ("url" in step) {
+            const options = plan?.options.get(step)
+            const buttons = (props.data.quickReplies ?? []).map((button) =>
+              buildCanonicalInlineButton(button, plan?.appearances.get(button)),
+            )
+            const payload = buildTelegramMediaPayload({
+              chatId,
+              kind: "animation",
+              url: step.url as string,
+              options,
+              replyMarkup: buildKeyboard(buttons, options),
+              includeReplyMarkup: buttons.length > 0,
+            }) as Parameters<typeof sendTelegramAnimation>[1]
+            operations.push(() => sendTelegramAnimation(ctx.auth, payload))
+          }
+          break
+        }
+        case stepTypes.enum.sendQuickReply: {
+          const payloads = Array.from(
+            convertFlowStepQuickReply(
+              props as Parameters<
+                MessageHandlers<
+                  TelegramAuthValue,
+                  SendQuickReplyStepSchema
+                >["sendFlowStep"]
+              >[0],
+              plan,
+            ),
+          )
+          for (const payload of payloads) {
+            operations.push(() => sendTelegramMessage(ctx.auth, payload))
+          }
+          break
+        }
+        case stepTypes.enum.sendCarousel: {
+          const carouselProps = props as SendFlowStepProps<
+            TelegramAuthValue,
+            SendCarouselStepSchema
+          >
+          const payloads = Array.from(
+            convertFlowStepCarousel(carouselProps, undefined, plan),
+          )
+          for (const payload of payloads) {
+            if ("photo" in payload) {
+              operations.push(() => sendTelegramPhoto(ctx.auth, payload))
+            } else {
+              operations.push(() => sendTelegramMessage(ctx.auth, payload))
+            }
+          }
+          break
+        }
+        default:
+          break
       }
 
-      let operations: TelegramSendOperation[]
-      try {
-        operations = prepare(false)
-      } catch {
-        operations = prepare(true)
-      }
-
-      for (const operation of operations) {
-        const messageId = await operation()
-        messageIds.push(String(messageId))
-      }
-    } catch (error) {
-      logger.error(error, "An error occurred while sending flow step")
-      throw mapToChannelError(error)
+      return operations
     }
 
-    return {
-      messageIds,
+    const plan = preflight
+      ? preflightFlowTelegramMetadata({
+          quickReplies: props.data.quickReplies,
+          step,
+        })
+      : null
+    let operations: TelegramSendOperation[]
+    try {
+      operations = prepare(plan)
+    } catch {
+      operations = prepare(null)
     }
+
+    for (const operation of operations) {
+      const messageId = await operation()
+      messageIds.push(String(messageId))
+    }
+  } catch (error) {
+    logger.error(error, "An error occurred while sending flow step")
+    throw mapToChannelError(error)
   }
+
+  return {
+    messageIds,
+  }
+}
+
+// Keep the direct lower-level export fail-closed for nested metadata; production
+// integration dispatch registers sendCanonicalFlowStep via messageHandlers.
+export const sendFlowStep: MessageHandlers<TelegramAuthValue>["sendFlowStep"] =
+  (props) => sendFlowStepInternal(props, false)
+
+export const sendCanonicalFlowStep: MessageHandlers<TelegramAuthValue>["sendFlowStep"] =
+  (props) => sendFlowStepInternal(props, true)

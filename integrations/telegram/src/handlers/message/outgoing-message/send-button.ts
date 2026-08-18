@@ -10,12 +10,13 @@ import type {
   TelegramInlineKeyboardButton,
   TelegramInlineKeyboardMarkup,
 } from "../../../schema"
+
 import {
   canonicalizeTelegramMetadata,
-  readOwnTelegramMetadata,
+  type TelegramMetadataResult,
 } from "./telegram-options"
 
-type TelegramButtonAppearance = {
+export type TelegramButtonAppearance = {
   icon_custom_emoji_id?: TelegramInlineKeyboardButton["icon_custom_emoji_id"]
   style?: TelegramInlineKeyboardButton["style"]
 }
@@ -26,29 +27,45 @@ export type TelegramReplyKeyboardMarkup = {
   resize_keyboard: true
 }
 
-const getButtonAppearance = (button: unknown): TelegramButtonAppearance => {
+export const inspectTelegramButtonAppearance = (
+  button: unknown,
+): TelegramMetadataResult<TelegramButtonAppearance> => {
+  if (typeof button !== "object" || button === null) {
+    return { state: "invalid" }
+  }
+  const descriptor = Object.getOwnPropertyDescriptor(button, "telegram")
+  if (
+    !descriptor ||
+    ("value" in descriptor && descriptor.value === undefined)
+  ) {
+    return { state: "absent" }
+  }
+  if (!(descriptor.enumerable && "value" in descriptor)) {
+    return { state: "invalid" }
+  }
   const appearance = telegramButtonAppearanceSchema.safeParse(
-    canonicalizeTelegramMetadata(readOwnTelegramMetadata(button, "telegram")),
+    canonicalizeTelegramMetadata(descriptor.value),
   )
   if (!appearance.success) {
-    return {}
+    return { state: "invalid" }
   }
-
   return {
-    ...(appearance.data.iconCustomEmojiId
-      ? { icon_custom_emoji_id: appearance.data.iconCustomEmojiId }
-      : {}),
-    ...(appearance.data.style ? { style: appearance.data.style } : {}),
+    state: "valid",
+    value: {
+      ...(appearance.data.iconCustomEmojiId
+        ? { icon_custom_emoji_id: appearance.data.iconCustomEmojiId }
+        : {}),
+      ...(appearance.data.style ? { style: appearance.data.style } : {}),
+    },
   }
 }
 
 export const buildInlineButton = (props: {
   flowId: string
   button: ButtonStepProps
+  appearance?: TelegramButtonAppearance
 }): TelegramInlineKeyboardButton => {
-  const { flowId, button } = props
-  const appearance = getButtonAppearance(button)
-
+  const { flowId, button, appearance = {} } = props
   switch (button.buttonType) {
     case buttonTypes.enum.openWebsite:
       return {
@@ -71,28 +88,23 @@ export const buildInlineKeyboard = (props: {
   buttonsPerRow?: number
 }): TelegramInlineKeyboardMarkup => {
   const { flowId, buttons, buttonsPerRow = 3 } = props
-
   const allButtons = buttons.map((button) =>
     buildInlineButton({ flowId, button }),
   )
-
-  const rows = chunk(allButtons, buttonsPerRow)
-
-  return { inline_keyboard: rows }
+  return { inline_keyboard: chunk(allButtons, buttonsPerRow) }
 }
 
 export const buildCanonicalInlineButton = (
   button: MessageButtonTemplate,
-): TelegramInlineKeyboardButton => {
-  const appearance = getButtonAppearance(button)
-  return button.buttonType === "url"
+  appearance: TelegramButtonAppearance = {},
+): TelegramInlineKeyboardButton =>
+  button.buttonType === "url"
     ? { text: button.label, url: button.url, ...appearance }
     : {
         text: button.label,
         callback_data: button.postback,
         ...appearance,
       }
-}
 
 export const buildInlineKeyboardFromButtons = (
   buttons: TelegramInlineKeyboardButton[],

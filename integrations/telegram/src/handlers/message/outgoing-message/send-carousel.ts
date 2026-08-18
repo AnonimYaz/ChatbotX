@@ -5,6 +5,7 @@ import type {
   TelegramSendMessageRequest,
   TelegramSendPhotoRequest,
 } from "../../../schema"
+import type { TelegramOutboundMetadataPlan } from "./metadata-preflight"
 import {
   buildInlineButton,
   buildInlineKeyboardFromButtons,
@@ -22,6 +23,7 @@ export function* convertFlowStepCarousel(
     MessageHandlers<TelegramAuthValue, SendCarouselStepSchema>["sendFlowStep"]
   >[0],
   optionsOverride?: TelegramOutgoingOptions | null,
+  plan?: TelegramOutboundMetadataPlan | null,
 ): Generator<TelegramSendPhotoRequest | TelegramSendMessageRequest> {
   const {
     data: { step, contact },
@@ -43,13 +45,19 @@ export function* convertFlowStepCarousel(
     const buttons =
       "buttons" in card
         ? card.buttons.map((button) =>
-            buildInlineButton({ flowId: props.data.flowId, button }),
+            buildInlineButton({
+              flowId: props.data.flowId,
+              button,
+              appearance: plan?.appearances.get(button),
+            }),
           )
         : []
     const options =
-      optionsOverride === null
+      optionsOverride === null || plan === null
         ? undefined
-        : (optionsOverride ?? getTelegramOptions(card, text))
+        : (optionsOverride ??
+          plan?.options.get(card) ??
+          getTelegramOptions(card, text))
     let replyMarkup:
       | ReturnType<typeof buildInlineKeyboardFromButtons>
       | ReturnType<typeof buildReplyKeyboardFromButtons>

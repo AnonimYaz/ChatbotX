@@ -24,6 +24,7 @@ vi.mock("../src/lib/logger", () => ({
 }))
 
 import { TelegramAPIException } from "../src/exception"
+import { messageHandlers } from "../src/handlers/message"
 import { sendMessage } from "../src/handlers/message/outgoing-message"
 
 const SYNTHETIC_BOT_TOKEN = "123456789:TEST_ONLY_BOT_TOKEN"
@@ -61,8 +62,11 @@ type ManualMessageOverrides = {
   text?: string | null
 }
 
-const sendManualMessage = (overrides: ManualMessageOverrides = {}) =>
-  sendMessage({
+const sendManualMessage = (
+  overrides: ManualMessageOverrides = {},
+  canonicalBoundary = true,
+) => {
+  const input = {
     ctx: { auth },
     data: {
       contact: overrides.contact ?? contact,
@@ -79,7 +83,13 @@ const sendManualMessage = (overrides: ManualMessageOverrides = {}) =>
       quickReplies: overrides.quickReplies,
       sendFrom: overrides.sendFrom,
     },
-  } as never)
+  } as never
+  // messageHandlers models production integration dispatch from the worker DTO.
+  // The direct export is intentionally a fail-closed legacy/lower-level seam.
+  return canonicalBoundary
+    ? messageHandlers.sendMessage(input)
+    : sendMessage(input)
+}
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -104,11 +114,14 @@ describe("Telegram rich outgoing manual messages", () => {
     telegram: unknown,
     sourceId = "42",
   ) => {
-    const result = await sendManualMessage({
-      text: "Atomic legacy fallback",
-      contact: { id: "contact-atomic", sourceId },
-      contentAttributes: { telegram } as Record<string, unknown>,
-    })
+    const result = await sendManualMessage(
+      {
+        text: "Atomic legacy fallback",
+        contact: { id: "contact-atomic", sourceId },
+        contentAttributes: { telegram } as Record<string, unknown>,
+      },
+      false,
+    )
     expect(mocks.sendTelegramMessage).toHaveBeenCalledTimes(1)
     expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
       chat_id: sourceId,
@@ -296,6 +309,48 @@ describe("Telegram rich outgoing manual messages", () => {
     expect(result).toEqual({ messageIds: ["101", "102", "103"] })
   })
 
+  test("drops every enrichment when malformed root metadata accompanies a valid button", async () => {
+    await sendManualMessage({
+      text: "Atomic manual",
+      contentAttributes: { telegram: { protectContent: "yes" } },
+      quickReplies: [canonicalButtons[0]],
+    })
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Atomic manual",
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: "Continue", callback_data: "flow-1::continue" }],
+        ],
+      },
+    })
+  })
+
+  test("drops every enrichment when valid root metadata accompanies a malformed button", async () => {
+    await sendManualMessage({
+      text: "Atomic manual",
+      contentAttributes: { telegram: { protectContent: true } },
+      quickReplies: [
+        {
+          id: "bad",
+          label: "Bad",
+          buttonType: "postback",
+          postback: "bad",
+          telegram: { style: "sparkly" },
+        },
+      ],
+    })
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Atomic manual",
+      reply_markup: {
+        inline_keyboard: [[{ text: "Bad", callback_data: "bad" }]],
+      },
+    })
+  })
+
   test("never invokes hostile canonical button Telegram metadata and keeps legacy appearance", async () => {
     let getterCalls = 0
     const getterButton = {
@@ -366,6 +421,32 @@ describe("Telegram rich outgoing manual messages", () => {
           ],
           [{ callback_data: "dangerous", text: "Dangerous" }],
         ],
+      },
+    })
+  })
+
+  test("the direct lower-level seam never inspects nested Telegram metadata", async () => {
+    let getterCalls = 0
+    const button = {
+      id: "legacy",
+      label: "Legacy",
+      buttonType: "postback",
+      postback: "legacy",
+    }
+    Object.defineProperty(button, "telegram", {
+      enumerable: true,
+      get() {
+        getterCalls += 1
+        return { style: "success" }
+      },
+    })
+
+    await sendManualMessage({ quickReplies: [button] }, false)
+
+    expect(getterCalls).toBe(0)
+    expect(mocks.sendTelegramMessage.mock.calls[0]?.[1]).toMatchObject({
+      reply_markup: {
+        inline_keyboard: [[{ callback_data: "legacy", text: "Legacy" }]],
       },
     })
   })

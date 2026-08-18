@@ -92,7 +92,7 @@ describe("Telegram outgoing metadata preflight limits", () => {
     ).toBeUndefined()
   })
 
-  test("rejects dangerous, inherited, non-enumerable, and symbol keys", () => {
+  test("rejects dangerous and inherited keys and copies only the enumerable JSON shape", () => {
     for (const key of ["__proto__", "constructor", "prototype"]) {
       const value = Object.create(null) as Record<string, unknown>
       Object.defineProperty(value, key, { enumerable: true, value: true })
@@ -105,21 +105,25 @@ describe("Telegram outgoing metadata preflight limits", () => {
 
     const hidden = { safe: true }
     Object.defineProperty(hidden, "hidden", { value: true })
-    expect(canonicalizeTelegramMetadata(hidden)).toBeUndefined()
+    expect(canonicalizeTelegramMetadata(hidden)).toEqual({ safe: true })
     expect(
       canonicalizeTelegramMetadata({ safe: true, [Symbol("hidden")]: true }),
-    ).toBeUndefined()
+    ).toEqual({ safe: true })
 
     const arrayWithHidden = [true]
     Object.defineProperty(arrayWithHidden, "hidden", { value: true })
-    expect(canonicalizeTelegramMetadata({ arrayWithHidden })).toBeUndefined()
+    expect(canonicalizeTelegramMetadata({ arrayWithHidden })).toEqual({
+      arrayWithHidden: [true],
+    })
     expect(
       canonicalizeTelegramMetadata({ values: [true, Symbol("hidden")] }),
     ).toBeUndefined()
 
     const arrayWithSymbol = [true]
     Object.defineProperty(arrayWithSymbol, Symbol("hidden"), { value: true })
-    expect(canonicalizeTelegramMetadata({ arrayWithSymbol })).toBeUndefined()
+    expect(canonicalizeTelegramMetadata({ arrayWithSymbol })).toEqual({
+      arrayWithSymbol: [true],
+    })
   })
 
   test("rejects proxies before invoking enumeration or descriptor traps", () => {

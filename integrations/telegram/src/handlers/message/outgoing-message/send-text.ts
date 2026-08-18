@@ -5,6 +5,7 @@ import type {
   TelegramAuthValue,
   TelegramSendMessageRequest,
 } from "../../../schema"
+import type { TelegramOutboundMetadataPlan } from "./metadata-preflight"
 import {
   buildCanonicalInlineButton,
   buildInlineButton,
@@ -20,17 +21,27 @@ export function* convertFlowStepText(
   props: Parameters<
     MessageHandlers<TelegramAuthValue, SendTextStepSchema>["sendFlowStep"]
   >[0],
+  plan?: TelegramOutboundMetadataPlan | null,
 ): Generator<TelegramSendMessageRequest> {
   const {
     data: { step, contact },
   } = props
   const buttons = [
     ...step.buttons.map((button) =>
-      buildInlineButton({ flowId: props.data.flowId, button }),
+      buildInlineButton({
+        flowId: props.data.flowId,
+        button,
+        appearance: plan?.appearances.get(button),
+      }),
     ),
-    ...(props.data.quickReplies ?? []).map(buildCanonicalInlineButton),
+    ...(props.data.quickReplies ?? []).map((button) =>
+      buildCanonicalInlineButton(button, plan?.appearances.get(button)),
+    ),
   ]
-  const options = getTelegramOptions(step, step.text)
+  const options =
+    plan === null
+      ? undefined
+      : (plan?.options.get(step) ?? getTelegramOptions(step, step.text))
   const replyMarkup =
     options?.keyboardMode === "reply"
       ? buildReplyKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)
