@@ -36,6 +36,7 @@ const messageInputHarness = vi.hoisted(() => {
     setReplyToMessage: vi.fn(),
     setValue,
     values: {} as Record<string, unknown>,
+    watchers: new Set<(values: Record<string, unknown>) => void>(),
   }
 })
 
@@ -110,6 +111,12 @@ vi.mock("@next-safe-action/adapter-react-hook-form/hooks", () => ({
         getValues: (name: string) => messageInputHarness.values[name],
         reset: messageInputHarness.reset,
         setValue: messageInputHarness.setValue,
+        watch: (callback: (values: Record<string, unknown>) => void) => {
+          messageInputHarness.watchers.add(callback)
+          return {
+            unsubscribe: () => messageInputHarness.watchers.delete(callback),
+          }
+        },
       },
       handleSubmitWithAction: () => {
         const input = { ...messageInputHarness.values }
@@ -170,6 +177,9 @@ vi.mock("@chatbotx.io/ui/components/ui/textarea", () => ({
       ...props,
       onChange: (event: { target: { value: string } }) => {
         messageInputHarness.values.text = event.target.value
+        for (const watcher of messageInputHarness.watchers) {
+          watcher(messageInputHarness.values)
+        }
       },
       value: messageInputHarness.values.text ?? "",
     }),
@@ -585,6 +595,21 @@ describe("MessageInput manual submission seams", () => {
       return match.lifecycle
     }
 
+    const typeInRenderedTextarea = (
+      textarea: HTMLTextAreaElement,
+      value: string,
+    ) => {
+      const valueSetter = Object.getOwnPropertyDescriptor(
+        HTMLTextAreaElement.prototype,
+        "value",
+      )?.set
+      if (!valueSetter) {
+        throw new Error("Missing textarea value setter")
+      }
+      valueSetter.call(textarea, value)
+      textarea.dispatchEvent(new Event("input", { bubbles: true }))
+    }
+
     beforeEach(() => {
       Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
       chatState.activeConversationId = "conv-a"
@@ -593,6 +618,7 @@ describe("MessageInput manual submission seams", () => {
       messageInputHarness.lifecycles.length = 0
       messageInputHarness.submissions.length = 0
       messageInputHarness.values = {}
+      messageInputHarness.watchers.clear()
       messageInputHarness.appendMessage.mockClear()
       messageInputHarness.disableBot.mockClear()
       messageInputHarness.reset.mockReset()
@@ -605,6 +631,9 @@ describe("MessageInput manual submission seams", () => {
                 ? undefined
                 : structuredClone(values.telegram),
           }
+          for (const watcher of messageInputHarness.watchers) {
+            watcher(messageInputHarness.values)
+          }
         },
       )
       messageInputHarness.resetFormAndAction.mockClear()
@@ -613,6 +642,9 @@ describe("MessageInput manual submission seams", () => {
       messageInputHarness.setValue.mockImplementation(
         (name: string, value: unknown) => {
           messageInputHarness.values[name] = value
+          for (const watcher of messageInputHarness.watchers) {
+            watcher(messageInputHarness.values)
+          }
         },
       )
       container = document.createElement("div")
@@ -652,7 +684,177 @@ describe("MessageInput manual submission seams", () => {
       )
     })
 
-    test("releases repeated failures while retaining only the newest Telegram retry draft", () => {
+    test("clears pending Telegram options from the rendered post-submit draft and restores them after a matching failure", () => {
+      renderConversation("conv-a")
+      const form = container.querySelector("form")
+      const textarea = container.querySelector("textarea")
+      if (!(form && textarea)) {
+        throw new Error("Expected the rendered MessageInput form")
+      }
+      messageInputHarness.values.files = [
+        new File(["photo"], "photo.png", { type: "image/png" }),
+      ]
+      messageInputHarness.values.telegram = validTelegramOptions
+
+      act(() => {
+        typeInRenderedTextarea(textarea, "Rich Telegram fallback")
+        form.requestSubmit()
+      })
+
+      const submission = messageInputHarness.submissions[0]?.input
+      expect(submission?.telegram).toEqual(validTelegramOptions)
+      expect(messageInputHarness.values).toEqual({
+        clientId: expect.stringMatching(GENERATED_CLIENT_ID_PATTERN),
+        files: [],
+        replyToMessageCreatedAt: undefined,
+        replyToMessageId: undefined,
+        telegram: undefined,
+        text: "",
+      })
+
+      act(() =>
+        lifecycleFor("conv-a").onError?.({
+          error: { serverError: "rejected" },
+          input: structuredClone(submission),
+        }),
+      )
+
+      expect(messageInputHarness.values.telegram).toEqual(validTelegramOptions)
+      expect(messageInputHarness.values.telegram).not.toBe(submission?.telegram)
+      expect(messageInputHarness.values.files).toEqual([])
+    })
+
+    test("does not restore failed Telegram options over newer typed content", () => {
+      renderConversation("conv-a")
+      const lifecycle = lifecycleFor("conv-a")
+      const input = {
+        text: "Rich Telegram fallback",
+        clientId: "303",
+        telegram: validTelegramOptions,
+      }
+      act(() => lifecycle.onExecute({ input }))
+
+      messageInputHarness.setValue("text", "Newer typed draft")
+      act(() =>
+        lifecycle.onError?.({
+          error: { serverError: "rejected" },
+          input: structuredClone(input),
+        }),
+      )
+
+      expect(messageInputHarness.values).toEqual({
+        clientId: expect.stringMatching(GENERATED_CLIENT_ID_PATTERN),
+        files: [],
+        replyToMessageCreatedAt: undefined,
+        replyToMessageId: undefined,
+        telegram: undefined,
+        text: "Newer typed draft",
+      })
+    })
+
+    test("does not restore failed Telegram options after newer content is cleared", () => {
+      renderConversation("conv-a")
+      const textarea = container.querySelector("textarea")
+      if (!textarea) {
+        throw new Error("Expected the rendered MessageInput textarea")
+      }
+      const lifecycle = lifecycleFor("conv-a")
+      const input = {
+        text: "Rich Telegram fallback",
+        clientId: "303",
+        telegram: validTelegramOptions,
+      }
+      act(() => lifecycle.onExecute({ input }))
+      act(() => {
+        typeInRenderedTextarea(textarea, "Newer typed draft")
+      })
+      messageInputHarness.setValue("text", "")
+
+      act(() =>
+        lifecycle.onError?.({
+          error: { serverError: "rejected" },
+          input: structuredClone(input),
+        }),
+      )
+
+      expect(messageInputHarness.values.telegram).toBeUndefined()
+      expect(messageInputHarness.values.text).toBe("")
+    })
+
+    test("does not restore failed Telegram options after newer draft options are cleared", () => {
+      renderConversation("conv-a")
+      const lifecycle = lifecycleFor("conv-a")
+      const input = {
+        text: "Rich Telegram fallback",
+        clientId: "303",
+        telegram: validTelegramOptions,
+      }
+      const newerTelegramOptions = { html: "<i>Newer options</i>" }
+      act(() => lifecycle.onExecute({ input }))
+
+      messageInputHarness.setValue("telegram", newerTelegramOptions)
+      messageInputHarness.setValue("telegram", undefined)
+      act(() =>
+        lifecycle.onError?.({
+          error: { serverError: "rejected" },
+          input: structuredClone(input),
+        }),
+      )
+
+      expect(messageInputHarness.values.telegram).toBeUndefined()
+    })
+
+    test("keeps an ordinary rendered overlap distinct from a pending rich Telegram submission", () => {
+      renderConversation("conv-a")
+      const form = container.querySelector("form")
+      const textarea = container.querySelector("textarea")
+      if (!(form && textarea)) {
+        throw new Error("Expected the rendered MessageInput form")
+      }
+      messageInputHarness.values.telegram = validTelegramOptions
+
+      act(() => {
+        typeInRenderedTextarea(textarea, "Rich Telegram fallback")
+        form.requestSubmit()
+      })
+      act(() => {
+        typeInRenderedTextarea(textarea, "Ordinary follow-up")
+        form.requestSubmit()
+      })
+
+      expect(messageInputHarness.submissions).toHaveLength(2)
+      const [richSubmission, ordinarySubmission] =
+        messageInputHarness.submissions
+      expect(richSubmission?.input).toEqual(
+        expect.objectContaining({
+          text: "Rich Telegram fallback",
+          telegram: validTelegramOptions,
+        }),
+      )
+      expect(ordinarySubmission?.input).toEqual(
+        expect.objectContaining({
+          text: "Ordinary follow-up",
+          telegram: undefined,
+        }),
+      )
+      expect(ordinarySubmission?.input.clientId).not.toBe(
+        richSubmission?.input.clientId,
+      )
+      expect(ordinarySubmission?.input.text).not.toBe(
+        richSubmission?.input.text,
+      )
+
+      act(() =>
+        lifecycleFor("conv-a").onError?.({
+          error: { serverError: "rich failed late" },
+          input: structuredClone(richSubmission?.input),
+        }),
+      )
+      expect(messageInputHarness.values.telegram).toBeUndefined()
+      expect(messageInputHarness.values.text).toBe("")
+    })
+
+    test("releases repeated completions while restoring only the matching newest Telegram retry draft", () => {
       renderConversation("conv-a")
       const lifecycle = lifecycleFor("conv-a")
       const failedInputs = Array.from({ length: 20 }, (_, index) => ({
@@ -667,6 +869,9 @@ describe("MessageInput manual submission seams", () => {
 
       for (const [index, input] of failedInputs.entries()) {
         act(() => lifecycle.onExecute({ input }))
+        if (index === failedInputs.length - 1) {
+          continue
+        }
         if (index % 2 === 0) {
           act(() =>
             lifecycle.onError?.({
@@ -684,9 +889,17 @@ describe("MessageInput manual submission seams", () => {
         files: [],
         replyToMessageCreatedAt: undefined,
         replyToMessageId: undefined,
-        telegram: validTelegramOptions,
+        telegram: undefined,
         text: "",
       })
+
+      act(() =>
+        lifecycle.onError?.({
+          error: { serverError: "newest" },
+          input: structuredClone(failedInputs.at(-1)),
+        }),
+      )
+      expect(messageInputHarness.values.telegram).toEqual(validTelegramOptions)
       expect(messageInputHarness.values.telegram).not.toBe(validTelegramOptions)
 
       const newestDraft = { ...messageInputHarness.values }
@@ -800,7 +1013,7 @@ describe("MessageInput manual submission seams", () => {
       expect(messageInputHarness.resetFormAndAction).not.toHaveBeenCalled()
     })
 
-    test("stale overlapping success cannot clear the newer retry draft", () => {
+    test("stale overlapping success cannot mutate the newer pending draft", () => {
       renderConversation("conv-a")
       const lifecycle = lifecycleFor("conv-a")
       const firstInput = {
@@ -819,7 +1032,7 @@ describe("MessageInput manual submission seams", () => {
       const newerDraftClientId = messageInputHarness.values.clientId
       act(() => lifecycle.onSuccess({ input: structuredClone(firstInput) }))
 
-      expect(messageInputHarness.values.telegram).toEqual(secondInput.telegram)
+      expect(messageInputHarness.values.telegram).toBeUndefined()
       expect(messageInputHarness.values.clientId).toBe(newerDraftClientId)
       expect(messageInputHarness.resetFormAndAction).not.toHaveBeenCalled()
 

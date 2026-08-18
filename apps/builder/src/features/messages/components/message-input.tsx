@@ -1,6 +1,7 @@
 "use client"
 
 import type { ChannelType } from "@chatbotx.io/database/partials"
+import type { TelegramMessageOptions } from "@chatbotx.io/flow-config"
 import {
   AlertDialog,
   AlertDialogAction,
@@ -110,12 +111,15 @@ export const MessageInput = () => {
   const currentConversationIdRef = useRef(activeConversationId)
   currentConversationIdRef.current = activeConversationId
   const previousConversationIdRef = useRef(activeConversationId)
+  const manualDraftRevisionRef = useRef(0)
   const manualSubmissionsRef = useRef(
     new Map<
       string,
       {
         conversationId: string
         draftClientId: string
+        draftRevision: number
+        telegram?: TelegramMessageOptions
       }
     >(),
   )
@@ -194,15 +198,18 @@ export const MessageInput = () => {
             conversation?.id === currentConversationIdRef.current
           ) {
             const draftClientId = createId()
+            form.reset(createManualMessageFormReset(draftClientId))
             manualSubmissionsRef.current.set(clientId, {
               conversationId: conversation.id,
               draftClientId,
+              draftRevision: manualDraftRevisionRef.current,
+              telegram:
+                telegram === undefined ? undefined : structuredClone(telegram),
             })
             manualSuccessObligationsRef.current.set(clientId, {
               conversationId: conversation.id,
             })
             setReplyToMessage(null)
-            form.reset(createManualMessageFormReset(draftClientId, telegram))
           }
           textareaRef.current?.focus()
         },
@@ -240,7 +247,10 @@ export const MessageInput = () => {
 
           textareaRef.current?.focus()
 
-          if (form.getValues("clientId") === submission.draftClientId) {
+          if (
+            form.getValues("clientId") === submission.draftClientId &&
+            manualDraftRevisionRef.current === submission.draftRevision
+          ) {
             form.setValue("telegram", undefined)
           }
         },
@@ -251,8 +261,24 @@ export const MessageInput = () => {
             "clientId" in input &&
             typeof input.clientId === "string"
           ) {
+            const submission = manualSubmissionsRef.current.get(input.clientId)
             manualSubmissionsRef.current.delete(input.clientId)
             manualSuccessObligationsRef.current.delete(input.clientId)
+
+            if (
+              submission?.telegram !== undefined &&
+              submission.conversationId === currentConversationIdRef.current &&
+              submission.conversationId === conversation?.id &&
+              manualDraftRevisionRef.current === submission.draftRevision &&
+              form.getValues("clientId") === submission.draftClientId &&
+              form.getValues("text") === "" &&
+              form.getValues("files").length === 0 &&
+              form.getValues("replyToMessageId") === undefined &&
+              form.getValues("replyToMessageCreatedAt") === undefined &&
+              form.getValues("telegram") === undefined
+            ) {
+              form.setValue("telegram", structuredClone(submission.telegram))
+            }
           }
         },
         onSettled: ({ input }: { input: unknown }) => {
@@ -280,6 +306,25 @@ export const MessageInput = () => {
       errorMapProps: {},
     },
   )
+
+  useEffect(() => {
+    const subscription = form.watch((values) => {
+      if (
+        ("text" in values &&
+          typeof values.text === "string" &&
+          values.text !== "") ||
+        ("files" in values &&
+          Array.isArray(values.files) &&
+          values.files.length > 0) ||
+        values.replyToMessageId !== undefined ||
+        values.replyToMessageCreatedAt !== undefined ||
+        values.telegram !== undefined
+      ) {
+        manualDraftRevisionRef.current += 1
+      }
+    })
+    return () => subscription.unsubscribe()
+  }, [form])
 
   useEffect(() => {
     if (previousConversationIdRef.current === activeConversationId) {
