@@ -10,6 +10,10 @@ import type {
   TelegramInlineKeyboardButton,
   TelegramInlineKeyboardMarkup,
 } from "../../../schema"
+import {
+  canonicalizeTelegramMetadata,
+  readOwnTelegramMetadata,
+} from "./telegram-options"
 
 type TelegramButtonAppearance = {
   icon_custom_emoji_id?: TelegramInlineKeyboardButton["icon_custom_emoji_id"]
@@ -24,9 +28,7 @@ export type TelegramReplyKeyboardMarkup = {
 
 const getButtonAppearance = (button: unknown): TelegramButtonAppearance => {
   const appearance = telegramButtonAppearanceSchema.safeParse(
-    typeof button === "object" && button !== null && "telegram" in button
-      ? button.telegram
-      : undefined,
+    canonicalizeTelegramMetadata(readOwnTelegramMetadata(button, "telegram")),
   )
   if (!appearance.success) {
     return {}

@@ -14,12 +14,14 @@ import {
   buildTelegramMediaPayload,
   buildTelegramTextPayload,
   getTelegramOptions,
+  type TelegramOutgoingOptions,
 } from "./telegram-options"
 
 export function* convertFlowStepCarousel(
   props: Parameters<
     MessageHandlers<TelegramAuthValue, SendCarouselStepSchema>["sendFlowStep"]
   >[0],
+  optionsOverride?: TelegramOutgoingOptions | null,
 ): Generator<TelegramSendPhotoRequest | TelegramSendMessageRequest> {
   const {
     data: { step, contact },
@@ -44,7 +46,10 @@ export function* convertFlowStepCarousel(
             buildInlineButton({ flowId: props.data.flowId, button }),
           )
         : []
-    const options = getTelegramOptions(card, text)
+    const options =
+      optionsOverride === null
+        ? undefined
+        : (optionsOverride ?? getTelegramOptions(card, text))
     let replyMarkup:
       | ReturnType<typeof buildInlineKeyboardFromButtons>
       | ReturnType<typeof buildReplyKeyboardFromButtons>

@@ -1,3 +1,4 @@
+import { isProxy } from "node:util/types"
 import {
   type TelegramMessageOptions,
   telegramMessageOptionsSchema,
@@ -64,17 +65,17 @@ const MAX_DRAFT_INTERVAL_MS = 60_000
 const MAX_RICH_DRAFT_UPDATES = 20
 const GIF_URL_PATTERN = /\.gif(?:$|[?#])/i
 const NUMERIC_CHAT_ID_PATTERN = /^-?[1-9]\d*$/
-const MAX_PREFLIGHT_DEPTH = 32
-const MAX_PREFLIGHT_NODES = 2048
-const MAX_PREFLIGHT_PROPERTIES = 8192
-const MAX_PREFLIGHT_STRING_LENGTH = 65_536
-const MAX_PREFLIGHT_TOTAL_STRING_LENGTH = 524_288
+export const MAX_TELEGRAM_PREFLIGHT_DEPTH = 32
+export const MAX_TELEGRAM_PREFLIGHT_NODES = 2048
+export const MAX_TELEGRAM_PREFLIGHT_PROPERTIES = 8192
+export const MAX_TELEGRAM_PREFLIGHT_STRING_LENGTH = 65_536
+export const MAX_TELEGRAM_PREFLIGHT_TOTAL_STRING_LENGTH = 524_288
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"])
 
 const isRecord = (value: unknown): value is UnknownRecord =>
   typeof value === "object" && value !== null && !Array.isArray(value)
 
-const canonicalizeTelegramOptions = (
+export const canonicalizeTelegramMetadata = (
   value: unknown,
 ): UnknownRecord | undefined => {
   const seen = new WeakSet<object>()
@@ -83,14 +84,14 @@ const canonicalizeTelegramOptions = (
   let totalStringLength = 0
 
   const visit = (current: unknown, depth: number): unknown => {
-    if (depth > MAX_PREFLIGHT_DEPTH) {
+    if (depth > MAX_TELEGRAM_PREFLIGHT_DEPTH) {
       throw new TypeError("Telegram metadata is too deeply nested")
     }
     if (typeof current === "string") {
       totalStringLength += current.length
       if (
-        current.length > MAX_PREFLIGHT_STRING_LENGTH ||
-        totalStringLength > MAX_PREFLIGHT_TOTAL_STRING_LENGTH
+        current.length > MAX_TELEGRAM_PREFLIGHT_STRING_LENGTH ||
+        totalStringLength > MAX_TELEGRAM_PREFLIGHT_TOTAL_STRING_LENGTH
       ) {
         throw new TypeError(
           "Telegram metadata strings exceed the preflight limit",
@@ -110,8 +111,11 @@ const canonicalizeTelegramOptions = (
       throw new TypeError("Telegram metadata contains an unsupported value")
     }
 
+    if (isProxy(current)) {
+      throw new TypeError("Telegram metadata proxies are forbidden")
+    }
     nodes += 1
-    if (nodes > MAX_PREFLIGHT_NODES || seen.has(current)) {
+    if (nodes > MAX_TELEGRAM_PREFLIGHT_NODES || seen.has(current)) {
       throw new TypeError(
         "Telegram metadata has excessive or repeated structure",
       )
@@ -123,7 +127,6 @@ const canonicalizeTelegramOptions = (
       if (prototype !== Array.prototype) {
         throw new TypeError("Telegram metadata arrays must be plain")
       }
-      const keys = Reflect.ownKeys(current)
       const lengthDescriptor = Object.getOwnPropertyDescriptor(
         current,
         "length",
@@ -135,12 +138,12 @@ const canonicalizeTelegramOptions = (
       if (
         !Number.isSafeInteger(length) ||
         length < 0 ||
-        keys.length !== length + 1
+        length > MAX_TELEGRAM_PREFLIGHT_PROPERTIES - properties
       ) {
         throw new TypeError("Telegram metadata arrays must be dense")
       }
       properties += length
-      if (properties > MAX_PREFLIGHT_PROPERTIES) {
+      if (properties > MAX_TELEGRAM_PREFLIGHT_PROPERTIES) {
         throw new TypeError("Telegram metadata has too many properties")
       }
       const output: unknown[] = []
@@ -154,27 +157,51 @@ const canonicalizeTelegramOptions = (
         }
         output.push(visit(descriptor.value, depth + 1))
       }
+      // The numeric walk consumes the property budget before either native
+      // snapshot can allocate in proportion to attacker-controlled own keys.
+      // Proxies have already been rejected, so these snapshots cannot trap.
+      if (
+        Object.getOwnPropertyNames(current).length !== length + 1 ||
+        Object.getOwnPropertySymbols(current).length !== 0
+      ) {
+        throw new TypeError(
+          "Telegram metadata arrays contain hidden properties",
+        )
+      }
       return output
     }
 
     if (prototype !== Object.prototype && prototype !== null) {
       throw new TypeError("Telegram metadata objects must be plain")
     }
-    const keys = Reflect.ownKeys(current)
-    properties += keys.length
-    if (properties > MAX_PREFLIGHT_PROPERTIES) {
-      throw new TypeError("Telegram metadata has too many properties")
-    }
     const output: UnknownRecord = {}
-    for (const key of keys) {
-      if (typeof key !== "string" || DANGEROUS_KEYS.has(key)) {
-        throw new TypeError("Telegram metadata contains a forbidden key")
+    let ownEnumerableProperties = 0
+    for (const key in current) {
+      if (Object.hasOwn(current, key)) {
+        if (properties >= MAX_TELEGRAM_PREFLIGHT_PROPERTIES) {
+          throw new TypeError("Telegram metadata has too many properties")
+        }
+        const descriptor = Object.getOwnPropertyDescriptor(current, key)
+        properties += 1
+        ownEnumerableProperties += 1
+        if (DANGEROUS_KEYS.has(key)) {
+          throw new TypeError("Telegram metadata contains a forbidden key")
+        }
+        if (!(descriptor?.enumerable && "value" in descriptor)) {
+          throw new TypeError("Telegram metadata requires own data properties")
+        }
+        output[key] = visit(descriptor.value, depth + 1)
+      } else {
+        throw new TypeError("Telegram metadata cannot inherit properties")
       }
-      const descriptor = Object.getOwnPropertyDescriptor(current, key)
-      if (!(descriptor?.enumerable && "value" in descriptor)) {
-        throw new TypeError("Telegram metadata requires own data properties")
-      }
-      output[key] = visit(descriptor.value, depth + 1)
+    }
+    // Proxy traps are excluded above. These native own-key snapshots happen only
+    // after bounded streaming capture, and are used solely to reject hidden keys.
+    if (
+      Object.getOwnPropertyNames(current).length !== ownEnumerableProperties ||
+      Object.getOwnPropertySymbols(current).length !== 0
+    ) {
+      throw new TypeError("Telegram metadata contains hidden properties")
     }
     return output
   }
@@ -187,12 +214,18 @@ const canonicalizeTelegramOptions = (
   }
 }
 
-const readOwnTelegramOptions = (carrier: unknown): unknown => {
+export const readOwnTelegramMetadata = (
+  carrier: unknown,
+  key: string,
+): unknown => {
   try {
     if (typeof carrier !== "object" || carrier === null) {
       return
     }
-    const descriptor = Object.getOwnPropertyDescriptor(carrier, "telegram")
+    if (isProxy(carrier)) {
+      return
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(carrier, key)
     return descriptor?.enumerable && "value" in descriptor
       ? descriptor.value
       : undefined
@@ -233,7 +266,9 @@ export const getTelegramOptions = (
   carrier: unknown,
   entityText?: string,
 ): TelegramOutgoingOptions | undefined => {
-  const canonical = canonicalizeTelegramOptions(readOwnTelegramOptions(carrier))
+  const canonical = canonicalizeTelegramMetadata(
+    readOwnTelegramMetadata(carrier, "telegram"),
+  )
   if (!canonical) {
     return
   }

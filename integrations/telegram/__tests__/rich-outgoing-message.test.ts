@@ -254,6 +254,153 @@ describe("Telegram rich outgoing manual messages", () => {
     })
   })
 
+  test("prepares text and every attachment before the first call and rebuilds the exact legacy sequence", async () => {
+    const result = await sendManualMessage({
+      text: "Atomic text",
+      attachments: [
+        { fileType: "image", url: "https://example.com/first.jpg" },
+        { fileType: "video", url: "https://example.com/second.mp4" },
+      ],
+      contentAttributes: {
+        telegram: {
+          html: "<b>Atomic text</b>",
+          entities: [{ type: "bold", offset: 0, length: 6 }],
+          caption: {
+            html: "<b>Bad caption</b>",
+            text: "Bad caption",
+            entities: [{ type: "bold", offset: 99, length: 2 }],
+          },
+          protectContent: true,
+        },
+      },
+    })
+
+    expect(mocks.sendTelegramMessage.mock.calls[0]).toEqual([
+      auth,
+      { chat_id: "42", text: "Atomic text", reply_markup: undefined },
+    ])
+    expect(mocks.sendTelegramPhoto.mock.calls[0]).toEqual([
+      auth,
+      { chat_id: "42", photo: "https://example.com/first.jpg" },
+    ])
+    expect(mocks.sendTelegramVideo.mock.calls[0]).toEqual([
+      auth,
+      { chat_id: "42", video: "https://example.com/second.mp4" },
+    ])
+    expect(mocks.sendTelegramMessage.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.sendTelegramPhoto.mock.invocationCallOrder[0] as number,
+    )
+    expect(mocks.sendTelegramPhoto.mock.invocationCallOrder[0]).toBeLessThan(
+      mocks.sendTelegramVideo.mock.invocationCallOrder[0] as number,
+    )
+    expect(result).toEqual({ messageIds: ["101", "102", "103"] })
+  })
+
+  test("never invokes hostile canonical button Telegram metadata and keeps legacy appearance", async () => {
+    let getterCalls = 0
+    const getterButton = {
+      id: "getter",
+      label: "Getter",
+      buttonType: "postback",
+      postback: "getter",
+    }
+    Object.defineProperty(getterButton, "telegram", {
+      enumerable: true,
+      get() {
+        getterCalls += 1
+        return { style: "success" }
+      },
+    })
+    const dangerous = Object.create(null) as Record<string, unknown>
+    Object.defineProperty(dangerous, "__proto__", {
+      enumerable: true,
+      value: "danger",
+    })
+    const trapButton = new Proxy(
+      {
+        id: "trap",
+        label: "Trap",
+        buttonType: "postback",
+        postback: "trap",
+        telegram: { style: "success" },
+      },
+      {
+        getOwnPropertyDescriptor: () => {
+          throw new Error("descriptor trap")
+        },
+        has: () => {
+          throw new Error("has trap")
+        },
+      },
+    )
+
+    await sendManualMessage({
+      quickReplies: [
+        getterButton,
+        trapButton,
+        {
+          id: "unknown",
+          label: "Unknown",
+          buttonType: "postback",
+          postback: "unknown",
+          telegram: { style: "success", unknown: true },
+        },
+        {
+          id: "dangerous",
+          label: "Dangerous",
+          buttonType: "postback",
+          postback: "dangerous",
+          telegram: dangerous,
+        },
+      ],
+    })
+
+    expect(getterCalls).toBe(0)
+    expect(mocks.sendTelegramMessage.mock.calls[0]?.[1]).toMatchObject({
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { callback_data: "getter", text: "Getter" },
+            { callback_data: "trap", text: "Trap" },
+            { callback_data: "unknown", text: "Unknown" },
+          ],
+          [{ callback_data: "dangerous", text: "Dangerous" }],
+        ],
+      },
+    })
+  })
+
+  test.each([
+    "draft",
+    "final",
+  ])("propagates %s Bot API rejection without rebuilding or retrying", async (phase) => {
+    const rejection = new TelegramAPIException(`${phase} rejected`, 400, 400)
+    if (phase === "draft") {
+      mocks.sendTelegramRichMessageDraft.mockRejectedValueOnce(rejection)
+    } else {
+      mocks.sendTelegramRichMessage.mockRejectedValueOnce(rejection)
+    }
+
+    const error = await sendManualMessage({
+      contentAttributes: {
+        telegram: {
+          richMessage: { html: "final" },
+          draftSequence: { draftId: 1, updates: [{ html: "draft" }] },
+        },
+      },
+    }).catch((cause: unknown) => cause)
+
+    expect(error).toMatchObject({
+      category: ChannelErrorCategory.PAYLOAD_INVALID,
+      httpStatusCode: 400,
+    })
+    expect(mocks.sendTelegramMessage).not.toHaveBeenCalled()
+    expect(mocks.sendTelegramRichMessageDraft).toHaveBeenCalledTimes(1)
+    expect(mocks.sendTelegramRichMessage).toHaveBeenCalledTimes(
+      phase === "draft" ? 0 : 1,
+    )
+  })
+
   test("preserves legacy text, keyboard, attachment payloads, and order when options are absent", async () => {
     const result = await sendManualMessage({
       text: "Legacy payload",

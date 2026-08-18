@@ -169,6 +169,29 @@ describe("Telegram rich flow steps", () => {
     })
   })
 
+  test("rebuilds invalid flow media metadata as the exact legacy payload before calling Telegram", async () => {
+    const result = await sendStep({
+      id: "atomic-image",
+      stepType: "sendImage",
+      url: "https://example.com/atomic.jpg",
+      buttons: [],
+      telegram: {
+        caption: {
+          text: "short",
+          entities: [{ type: "bold", offset: 4, length: 9 }],
+        },
+        protectContent: true,
+      },
+    })
+
+    expect(mocks.sendTelegramPhoto).toHaveBeenCalledTimes(1)
+    expect(mocks.sendTelegramPhoto).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      photo: "https://example.com/atomic.jpg",
+    })
+    expect(result).toEqual({ messageIds: ["202"] })
+  })
+
   test("keeps legacy converter payloads deeply equal when Telegram options are absent", () => {
     const baseData = { contact, flowId: "flow-1" }
 

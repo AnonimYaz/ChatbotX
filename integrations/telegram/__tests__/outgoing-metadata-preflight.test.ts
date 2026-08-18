@@ -1,0 +1,144 @@
+import { describe, expect, test } from "vitest"
+
+import {
+  canonicalizeTelegramMetadata,
+  MAX_TELEGRAM_PREFLIGHT_DEPTH,
+  MAX_TELEGRAM_PREFLIGHT_NODES,
+  MAX_TELEGRAM_PREFLIGHT_PROPERTIES,
+  MAX_TELEGRAM_PREFLIGHT_STRING_LENGTH,
+  MAX_TELEGRAM_PREFLIGHT_TOTAL_STRING_LENGTH,
+} from "../src/handlers/message/outgoing-message/telegram-options"
+
+const nestedToDepth = (depth: number): Record<string, unknown> => {
+  const root: Record<string, unknown> = {}
+  let current = root
+  for (let index = 0; index < depth; index += 1) {
+    const child: Record<string, unknown> = {}
+    current.child = child
+    current = child
+  }
+  return root
+}
+
+describe("Telegram outgoing metadata preflight limits", () => {
+  test("accepts the exact node maximum and rejects maximum plus one", () => {
+    const exact = {
+      nodes: Array.from(
+        { length: MAX_TELEGRAM_PREFLIGHT_NODES - 2 },
+        () => ({}),
+      ),
+    }
+    const over = {
+      nodes: Array.from(
+        { length: MAX_TELEGRAM_PREFLIGHT_NODES - 1 },
+        () => ({}),
+      ),
+    }
+
+    expect(canonicalizeTelegramMetadata(exact)).toEqual(exact)
+    expect(canonicalizeTelegramMetadata(over)).toBeUndefined()
+  })
+
+  test("accepts the exact property maximum and rejects maximum plus one", () => {
+    const exact = Object.create(null) as Record<string, unknown>
+    const over = Object.create(null) as Record<string, unknown>
+    for (
+      let index = 0;
+      index <= MAX_TELEGRAM_PREFLIGHT_PROPERTIES;
+      index += 1
+    ) {
+      if (index < MAX_TELEGRAM_PREFLIGHT_PROPERTIES) {
+        exact[`key${index}`] = null
+      }
+      over[`key${index}`] = null
+    }
+
+    expect(canonicalizeTelegramMetadata(exact)).toEqual(exact)
+    expect(canonicalizeTelegramMetadata(over)).toBeUndefined()
+  })
+
+  test("accepts exact depth and string budgets and rejects each plus one", () => {
+    expect(
+      canonicalizeTelegramMetadata(nestedToDepth(MAX_TELEGRAM_PREFLIGHT_DEPTH)),
+    ).toBeDefined()
+    expect(
+      canonicalizeTelegramMetadata(
+        nestedToDepth(MAX_TELEGRAM_PREFLIGHT_DEPTH + 1),
+      ),
+    ).toBeUndefined()
+
+    expect(
+      canonicalizeTelegramMetadata({
+        value: "x".repeat(MAX_TELEGRAM_PREFLIGHT_STRING_LENGTH),
+      }),
+    ).toBeDefined()
+    expect(
+      canonicalizeTelegramMetadata({
+        value: "x".repeat(MAX_TELEGRAM_PREFLIGHT_STRING_LENGTH + 1),
+      }),
+    ).toBeUndefined()
+
+    const exactTotal = Array.from(
+      {
+        length:
+          MAX_TELEGRAM_PREFLIGHT_TOTAL_STRING_LENGTH /
+          MAX_TELEGRAM_PREFLIGHT_STRING_LENGTH,
+      },
+      () => "x".repeat(MAX_TELEGRAM_PREFLIGHT_STRING_LENGTH),
+    )
+    expect(canonicalizeTelegramMetadata({ exactTotal })).toBeDefined()
+    expect(
+      canonicalizeTelegramMetadata({ exactTotal, extra: "x" }),
+    ).toBeUndefined()
+  })
+
+  test("rejects dangerous, inherited, non-enumerable, and symbol keys", () => {
+    for (const key of ["__proto__", "constructor", "prototype"]) {
+      const value = Object.create(null) as Record<string, unknown>
+      Object.defineProperty(value, key, { enumerable: true, value: true })
+      expect(canonicalizeTelegramMetadata(value)).toBeUndefined()
+    }
+
+    const inherited = Object.create({ inherited: true })
+    inherited.safe = true
+    expect(canonicalizeTelegramMetadata(inherited)).toBeUndefined()
+
+    const hidden = { safe: true }
+    Object.defineProperty(hidden, "hidden", { value: true })
+    expect(canonicalizeTelegramMetadata(hidden)).toBeUndefined()
+    expect(
+      canonicalizeTelegramMetadata({ safe: true, [Symbol("hidden")]: true }),
+    ).toBeUndefined()
+
+    const arrayWithHidden = [true]
+    Object.defineProperty(arrayWithHidden, "hidden", { value: true })
+    expect(canonicalizeTelegramMetadata({ arrayWithHidden })).toBeUndefined()
+    expect(
+      canonicalizeTelegramMetadata({ values: [true, Symbol("hidden")] }),
+    ).toBeUndefined()
+
+    const arrayWithSymbol = [true]
+    Object.defineProperty(arrayWithSymbol, Symbol("hidden"), { value: true })
+    expect(canonicalizeTelegramMetadata({ arrayWithSymbol })).toBeUndefined()
+  })
+
+  test("rejects proxies before invoking enumeration or descriptor traps", () => {
+    let trapCalls = 0
+    const value = new Proxy(
+      { safe: true },
+      {
+        getOwnPropertyDescriptor: () => {
+          trapCalls += 1
+          throw new Error("must not run")
+        },
+        ownKeys: () => {
+          trapCalls += 1
+          throw new Error("must not run")
+        },
+      },
+    )
+
+    expect(canonicalizeTelegramMetadata(value)).toBeUndefined()
+    expect(trapCalls).toBe(0)
+  })
+})
