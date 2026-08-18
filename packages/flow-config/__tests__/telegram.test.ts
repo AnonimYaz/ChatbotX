@@ -16,6 +16,7 @@ import {
   telegramRichDraftMessageSchema,
   telegramRichMessageSchema,
   telegramUserSchema,
+  validateTelegramEntityNesting,
   validateTelegramEntityRanges,
 } from "../src/telegram"
 
@@ -460,11 +461,190 @@ describe("Telegram rich-formatting contracts", () => {
     ).toBe(false)
   })
 
+  it("exports entity type-nesting validation independently of text", () => {
+    expect(
+      validateTelegramEntityNesting([
+        { type: "bold", offset: 0, length: 6 },
+        { type: "mention", offset: 1, length: 4 },
+      ]),
+    ).toBe(true)
+    expect(
+      validateTelegramEntityNesting([
+        { type: "mention", offset: 0, length: 6 },
+        { type: "url", offset: 1, length: 4 },
+      ]),
+    ).toBe(false)
+  })
+
+  it("fails entity type-nesting validation safely for malformed ranges", () => {
+    const malformedCases = [
+      [null],
+      [{ type: "bold", offset: -1, length: 1 }],
+      [{ type: "bold", offset: 0, length: 0 }],
+      [{ type: "bold", offset: Number.MAX_SAFE_INTEGER, length: 1 }],
+    ]
+
+    for (const entities of malformedCases) {
+      expect(
+        validateTelegramEntityNesting(
+          entities as unknown as Parameters<
+            typeof validateTelegramEntityNesting
+          >[0],
+        ),
+      ).toBe(false)
+    }
+  })
+
   it("rejects overflowing entity ranges through the block schema", () => {
     expect(
       telegramMessageBlockSchema.safeParse({
         text: "abc",
         entities: [{ ...boldEntity, offset: 2, length: 2 }],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("accepts nested formatting entities", () => {
+    expect(
+      telegramMessageBlockSchema.safeParse({
+        text: "abcdef",
+        entities: [
+          { type: "bold", offset: 0, length: 6 },
+          { type: "italic", offset: 1, length: 4 },
+        ],
+      }).success,
+    ).toBe(true)
+  })
+
+  it("accepts formatting entities on either side of another entity", () => {
+    for (const entities of [
+      [
+        { type: "bold", offset: 0, length: 6 },
+        { type: "mention", offset: 1, length: 4 },
+      ],
+      [
+        { type: "mention", offset: 0, length: 6 },
+        { type: "italic", offset: 1, length: 4 },
+      ],
+    ]) {
+      expect(
+        telegramMessageBlockSchema.safeParse({ text: "abcdef", entities })
+          .success,
+      ).toBe(true)
+    }
+  })
+
+  it("accepts blockquotes nested with formatting entities", () => {
+    for (const entities of [
+      [
+        { type: "blockquote", offset: 0, length: 6 },
+        { type: "underline", offset: 1, length: 4 },
+      ],
+      [
+        { type: "spoiler", offset: 0, length: 6 },
+        { type: "expandable_blockquote", offset: 1, length: 4 },
+      ],
+    ]) {
+      expect(
+        telegramMessageBlockSchema.safeParse({ text: "abcdef", entities })
+          .success,
+      ).toBe(true)
+    }
+  })
+
+  it("accepts disjoint non-formatting entities", () => {
+    expect(
+      telegramMessageBlockSchema.safeParse({
+        text: "abcd",
+        entities: [
+          { type: "mention", offset: 0, length: 2 },
+          { type: "url", offset: 2, length: 2 },
+        ],
+      }).success,
+    ).toBe(true)
+  })
+
+  it("rejects nested non-formatting entities", () => {
+    expect(
+      telegramMessageBlockSchema.safeParse({
+        text: "abcdef",
+        entities: [
+          { type: "mention", offset: 0, length: 6 },
+          { type: "hashtag", offset: 1, length: 4 },
+        ],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("rejects pre and code nested with formatting entities in either direction", () => {
+    for (const entities of [
+      [
+        { type: "pre", offset: 0, length: 6 },
+        { type: "bold", offset: 1, length: 4 },
+      ],
+      [
+        { type: "bold", offset: 0, length: 6 },
+        { type: "pre", offset: 1, length: 4 },
+      ],
+      [
+        { type: "code", offset: 0, length: 6 },
+        { type: "italic", offset: 1, length: 4 },
+      ],
+      [
+        { type: "italic", offset: 0, length: 6 },
+        { type: "code", offset: 1, length: 4 },
+      ],
+    ]) {
+      expect(
+        telegramMessageBlockSchema.safeParse({ text: "abcdef", entities })
+          .success,
+      ).toBe(false)
+    }
+  })
+
+  it.each([
+    ["blockquote", "blockquote"],
+    ["blockquote", "expandable_blockquote"],
+    ["expandable_blockquote", "blockquote"],
+    ["expandable_blockquote", "expandable_blockquote"],
+  ])("rejects nested %s and %s entities", (outerType, innerType) => {
+    expect(
+      telegramMessageBlockSchema.safeParse({
+        text: "abcdef",
+        entities: [
+          { type: outerType, offset: 0, length: 6 },
+          { type: innerType, offset: 1, length: 4 },
+        ],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("rejects equal-range non-formatting entities", () => {
+    expect(
+      telegramMessageBlockSchema.safeParse({
+        text: "abcdef",
+        entities: [
+          { type: "mention", offset: 0, length: 6 },
+          { type: "url", offset: 0, length: 6 },
+        ],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("does not let formatting hide incompatible non-formatting ancestors", () => {
+    expect(
+      telegramMessageBlockSchema.safeParse({
+        text: "abcdefgh",
+        entities: [
+          { type: "mention", offset: 0, length: 8 },
+          { type: "bold", offset: 1, length: 6 },
+          {
+            type: "text_link",
+            offset: 2,
+            length: 4,
+            url: "https://example.com",
+          },
+        ],
       }).success,
     ).toBe(false)
   })

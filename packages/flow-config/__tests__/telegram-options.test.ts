@@ -448,6 +448,27 @@ describe("telegramCaptionOptionsSchema", () => {
     ).toBe(false)
   })
 
+  it("uses message entity type-nesting rules for explicit captions", () => {
+    expect(
+      telegramCaptionOptionsSchema.safeParse({
+        text: "abcdef",
+        entities: [
+          { type: "blockquote", offset: 0, length: 6 },
+          { type: "bold", offset: 1, length: 4 },
+        ],
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramCaptionOptionsSchema.safeParse({
+        text: "abcdef",
+        entities: [
+          { type: "mention", offset: 0, length: 6 },
+          { type: "url", offset: 1, length: 4 },
+        ],
+      }).success,
+    ).toBe(false)
+  })
+
   it("accepts the caption entity limit and rejects one more entity", () => {
     expect(
       telegramCaptionOptionsSchema.safeParse({

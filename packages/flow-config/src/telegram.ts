@@ -225,6 +225,18 @@ export const telegramMessageEntitySchema = z.discriminatedUnion("type", [
 ])
 export type TelegramMessageEntity = z.infer<typeof telegramMessageEntitySchema>
 
+const telegramEntityTypeNames = new Set<string>(
+  telegramMessageEntityTypes.options,
+)
+const telegramFormattingEntityTypes = new Set<string>([
+  "bold",
+  "italic",
+  "underline",
+  "strikethrough",
+  "spoiler",
+])
+const telegramExclusiveEntityTypes = new Set<string>(["pre", "code"])
+
 const telegramMessageEntitiesSchema = createBoundedPlainDenseArraySchema(
   telegramMessageEntitySchema,
   TELEGRAM_MESSAGE_MAX_ENTITIES,
@@ -309,6 +321,113 @@ export const validateTelegramEntityRanges = (
   return true
 }
 
+type TelegramEntityNestingKind = "exclusive" | "formatting" | "nonFormatting"
+
+type TelegramEntityNestingRange = {
+  end: number
+  kind: TelegramEntityNestingKind
+  offset: number
+}
+
+const getTelegramEntityNestingKind = (
+  type: unknown,
+): TelegramEntityNestingKind | undefined => {
+  if (typeof type !== "string" || !telegramEntityTypeNames.has(type)) {
+    return
+  }
+  if (telegramFormattingEntityTypes.has(type)) {
+    return "formatting"
+  }
+  if (telegramExclusiveEntityTypes.has(type)) {
+    return "exclusive"
+  }
+  return "nonFormatting"
+}
+
+export const validateTelegramEntityNesting = (
+  entities: readonly TelegramMessageEntity[],
+): boolean => {
+  try {
+    const ranges: TelegramEntityNestingRange[] = []
+
+    for (const entity of entities) {
+      const candidate: unknown = entity
+      if (candidate === null || typeof candidate !== "object") {
+        return false
+      }
+
+      const { length, offset, type } =
+        candidate as Partial<TelegramMessageEntity>
+      if (typeof offset !== "number" || typeof length !== "number") {
+        return false
+      }
+
+      const end = offset + length
+      const kind = getTelegramEntityNestingKind(type)
+      if (
+        !Number.isSafeInteger(offset) ||
+        offset < 0 ||
+        !Number.isSafeInteger(length) ||
+        length <= 0 ||
+        !Number.isSafeInteger(end) ||
+        kind === undefined
+      ) {
+        return false
+      }
+
+      ranges.push({ end, kind, offset })
+    }
+
+    ranges.sort(
+      (left, right) => left.offset - right.offset || right.end - left.end,
+    )
+
+    const activeRanges: TelegramEntityNestingRange[] = []
+    let activeExclusiveCount = 0
+    let activeNonFormattingCount = 0
+
+    for (const range of ranges) {
+      while (activeRanges.length > 0) {
+        const activeRange = activeRanges.at(-1)
+        if (activeRange === undefined || range.offset < activeRange.end) {
+          break
+        }
+
+        activeRanges.pop()
+        if (activeRange.kind === "exclusive") {
+          activeExclusiveCount -= 1
+        } else if (activeRange.kind === "nonFormatting") {
+          activeNonFormattingCount -= 1
+        }
+      }
+
+      const containingRange = activeRanges.at(-1)
+      if (containingRange !== undefined && range.end > containingRange.end) {
+        return false
+      }
+
+      if (
+        (range.kind === "exclusive" && activeRanges.length > 0) ||
+        (range.kind !== "exclusive" && activeExclusiveCount > 0) ||
+        (range.kind === "nonFormatting" && activeNonFormattingCount > 0)
+      ) {
+        return false
+      }
+
+      activeRanges.push(range)
+      if (range.kind === "exclusive") {
+        activeExclusiveCount += 1
+      } else if (range.kind === "nonFormatting") {
+        activeNonFormattingCount += 1
+      }
+    }
+
+    return true
+  } catch {
+    return false
+  }
+}
+
 export const telegramMessageBlockSchema = z
   .strictObject({
     text: telegramMessageTextSchema,
@@ -319,6 +438,13 @@ export const telegramMessageBlockSchema = z
       ctx.addIssue({
         code: "custom",
         message: "Entity ranges must fit within the block text",
+        path: ["entities"],
+      })
+    }
+    if (!validateTelegramEntityNesting(block.entities)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Entity types must follow Telegram nesting rules",
         path: ["entities"],
       })
     }
@@ -1348,12 +1474,21 @@ const telegramCaptionTextOptionsSchema = z
     entities: telegramCaptionEntitiesSchema.optional(),
   })
   .superRefine(({ entities, text }, ctx) => {
-    if (entities && !validateTelegramEntityRanges(text, entities)) {
-      ctx.addIssue({
-        code: "custom",
-        message: "Entity ranges must fit and nest within the caption text",
-        path: ["entities"],
-      })
+    if (entities) {
+      if (!validateTelegramEntityRanges(text, entities)) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Entity ranges must fit and nest within the caption text",
+          path: ["entities"],
+        })
+      }
+      if (!validateTelegramEntityNesting(entities)) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Entity types must follow Telegram nesting rules",
+          path: ["entities"],
+        })
+      }
     }
   })
 
