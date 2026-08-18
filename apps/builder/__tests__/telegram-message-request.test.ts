@@ -29,6 +29,7 @@ const messageInputHarness = vi.hoisted(() => {
       conversationId: string | null
       lifecycle: ActionLifecycle
     }>,
+    submissions: [] as Array<{ input: Record<string, unknown> }>,
     reset,
     resetFormAndAction: vi.fn(),
     setReplyToMessage: vi.fn(),
@@ -89,8 +90,14 @@ vi.mock("@next-safe-action/adapter-react-hook-form/hooks", () => ({
   useHookFormAction: (
     _action: unknown,
     _resolver: unknown,
-    options: { actionProps: ActionLifecycle },
+    options: {
+      actionProps: ActionLifecycle
+      formProps: { defaultValues: Record<string, unknown> }
+    },
   ) => {
+    if (Object.keys(messageInputHarness.values).length === 0) {
+      messageInputHarness.values = { ...options.formProps.defaultValues }
+    }
     messageInputHarness.lifecycles.push({
       conversationId: chatState.activeConversationId,
       lifecycle: options.actionProps,
@@ -99,10 +106,15 @@ vi.mock("@next-safe-action/adapter-react-hook-form/hooks", () => ({
       form: {
         control: {},
         formState: { isSubmitting: false, isValid: true },
+        getValues: (name: string) => messageInputHarness.values[name],
         reset: messageInputHarness.reset,
         setValue: messageInputHarness.setValue,
       },
-      handleSubmitWithAction: vi.fn(),
+      handleSubmitWithAction: () => {
+        const input = { ...messageInputHarness.values }
+        messageInputHarness.submissions.push({ input })
+        options.actionProps.onExecute({ input })
+      },
       resetFormAndAction: messageInputHarness.resetFormAndAction,
     }
   },
@@ -152,11 +164,27 @@ vi.mock("@chatbotx.io/ui/components/ui/form", () => ({
 }))
 
 vi.mock("@chatbotx.io/ui/components/ui/textarea", () => ({
-  Textarea: () => null,
+  Textarea: (props: Record<string, unknown>) =>
+    createElement("textarea", {
+      ...props,
+      onChange: (event: { target: { value: string } }) => {
+        messageInputHarness.values.text = event.target.value
+      },
+      value: messageInputHarness.values.text ?? "",
+    }),
 }))
 
 vi.mock("@chatbotx.io/ui/components/ui/button", () => ({
-  Button: ({ children }: { children?: ReactNode }) => children ?? null,
+  Button: ({
+    children,
+    type = "button",
+    ...props
+  }: {
+    children?: ReactNode
+    type?: "button" | "reset" | "submit"
+  }) =>
+    // biome-ignore lint/a11y/useButtonType: the mock forwards the component's explicit type
+    createElement("button", { ...props, type }, children),
 }))
 
 vi.mock("@chatbotx.io/ui/components/ui/alert-dialog", () => ({
@@ -562,6 +590,7 @@ describe("MessageInput manual submission seams", () => {
       chatState.conversations = [telegramConversationA, telegramConversationB]
       messageInputHarness.generatedId = 0
       messageInputHarness.lifecycles.length = 0
+      messageInputHarness.submissions.length = 0
       messageInputHarness.values = {}
       messageInputHarness.appendMessage.mockClear()
       messageInputHarness.disableBot.mockClear()
@@ -589,6 +618,33 @@ describe("MessageInput manual submission seams", () => {
       container.remove()
     })
 
+    test("uses distinct generated client IDs for real overlapping form submissions", () => {
+      renderConversation("conv-a")
+      const form = container.querySelector("form")
+      const textarea = container.querySelector("textarea")
+      if (!(form && textarea)) {
+        throw new Error("Expected the rendered MessageInput form")
+      }
+
+      act(() => {
+        textarea.value = "First"
+        textarea.dispatchEvent(new Event("change", { bubbles: true }))
+        form.requestSubmit()
+      })
+      expect(messageInputHarness.submissions).toHaveLength(1)
+
+      act(() => {
+        textarea.value = "Second"
+        textarea.dispatchEvent(new Event("change", { bubbles: true }))
+        form.requestSubmit()
+      })
+
+      expect(messageInputHarness.submissions).toHaveLength(2)
+      expect(messageInputHarness.submissions[0]?.input.clientId).not.toBe(
+        messageInputHarness.submissions[1]?.input.clientId,
+      )
+    })
+
     test("retains the exact Telegram options after the same-conversation submission is rejected", () => {
       renderConversation("conv-a")
       const lifecycle = lifecycleFor("conv-a")
@@ -607,7 +663,7 @@ describe("MessageInput manual submission seams", () => {
       )
 
       expect(messageInputHarness.values).toEqual({
-        clientId: "303",
+        clientId: expect.stringMatching(GENERATED_CLIENT_ID_PATTERN),
         files: [],
         replyToMessageCreatedAt: undefined,
         replyToMessageId: undefined,
@@ -668,11 +724,11 @@ describe("MessageInput manual submission seams", () => {
       act(() => lifecycleA.onSuccess({ input: inputA }))
 
       expect(messageInputHarness.values).toEqual(switchedValues)
-      expect(messageInputHarness.setReplyToMessage).not.toHaveBeenCalled()
+      expect(messageInputHarness.setReplyToMessage).toHaveBeenCalledTimes(1)
       expect(messageInputHarness.resetFormAndAction).not.toHaveBeenCalled()
     })
 
-    test("only the latest matching overlapping submission can clear retained options", () => {
+    test("stale overlapping success cannot clear the newer retry draft", () => {
       renderConversation("conv-a")
       const lifecycle = lifecycleFor("conv-a")
       const firstInput = {
@@ -688,17 +744,18 @@ describe("MessageInput manual submission seams", () => {
 
       act(() => lifecycle.onExecute({ input: firstInput }))
       act(() => lifecycle.onExecute({ input: secondInput }))
+      const newerDraftClientId = messageInputHarness.values.clientId
       act(() => lifecycle.onSuccess({ input: firstInput }))
 
       expect(messageInputHarness.values.telegram).toBe(secondInput.telegram)
-      expect(messageInputHarness.values.clientId).toBe("404")
+      expect(messageInputHarness.values.clientId).toBe(newerDraftClientId)
       expect(messageInputHarness.resetFormAndAction).not.toHaveBeenCalled()
 
       act(() => lifecycle.onSuccess({ input: secondInput }))
 
       expect(messageInputHarness.values.telegram).toBeUndefined()
-      expect(messageInputHarness.values.clientId).not.toBe("404")
-      expect(messageInputHarness.resetFormAndAction).toHaveBeenCalledTimes(1)
+      expect(messageInputHarness.values.clientId).toBe(newerDraftClientId)
+      expect(messageInputHarness.resetFormAndAction).not.toHaveBeenCalled()
     })
   })
 })
