@@ -184,6 +184,192 @@ describe("Telegram RichText formatting primitives", () => {
     }
   })
 
+  it("canonicalizes hostile wrapper proxies from captured descriptors", () => {
+    let ordinaryReads = 0
+    let poisoned = false
+    const source = new Proxy(
+      { type: "source", text: "source" },
+      {
+        get: (target, property, receiver) => {
+          ordinaryReads += 1
+          if (poisoned) {
+            throw new Error("ordinary wrapper reads are poisoned")
+          }
+          return Reflect.get(target, property, receiver)
+        },
+        getOwnPropertyDescriptor: (_target, property) => {
+          if (property === "type") {
+            return {
+              configurable: true,
+              enumerable: true,
+              value: "bold",
+              writable: true,
+            }
+          }
+          if (property === "text") {
+            return {
+              configurable: true,
+              enumerable: true,
+              value: "captured",
+              writable: true,
+            }
+          }
+        },
+        ownKeys: () => (poisoned ? ["poisoned"] : ["type", "text"]),
+      },
+    )
+
+    const result = telegramRichTextSchema.safeParse(source)
+    expect(ordinaryReads).toBe(0)
+    expect(result.success).toBe(true)
+    if (!result.success) {
+      throw new Error("Expected descriptor-backed wrapper proxy to parse")
+    }
+
+    poisoned = true
+    const parsed = result.data as { text: unknown; type: string }
+
+    expect(Object.is(parsed, source)).toBe(false)
+    expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype)
+    expect(Reflect.ownKeys(parsed)).toEqual(["type", "text"])
+    expect(() => [parsed.type, parsed.text]).not.toThrow()
+    expect(parsed).toEqual({ type: "bold", text: "captured" })
+    expect(ordinaryReads).toBe(0)
+  })
+
+  it("canonicalizes hostile array proxies without ordinary reads", () => {
+    let ordinaryReads = 0
+    let poisoned = false
+    const target = ["source"]
+    const source = new Proxy(target, {
+      get: (_target, property) => {
+        ordinaryReads += 1
+        if (poisoned) {
+          throw new Error("ordinary array reads are poisoned")
+        }
+        return property === "length" ? 1 : "ordinary read lied"
+      },
+      getOwnPropertyDescriptor: (_target, property) => {
+        if (property === "length") {
+          return Reflect.getOwnPropertyDescriptor(target, "length")
+        }
+        if (property === "0") {
+          return {
+            configurable: true,
+            enumerable: true,
+            value: "captured",
+            writable: true,
+          }
+        }
+      },
+      ownKeys: () => (poisoned ? ["length"] : ["0", "length"]),
+    })
+
+    const result = telegramRichTextSchema.safeParse(source)
+    expect(ordinaryReads).toBe(0)
+    expect(result.success).toBe(true)
+    if (!result.success) {
+      throw new Error("Expected descriptor-backed array proxy to parse")
+    }
+
+    poisoned = true
+    const parsed = result.data as unknown[]
+
+    expect(Object.is(parsed, source)).toBe(false)
+    expect(Object.getPrototypeOf(parsed)).toBe(Array.prototype)
+    expect(Reflect.ownKeys(parsed)).toEqual(["0", "length"])
+    expect(() => parsed[0]).not.toThrow()
+    expect(parsed).toEqual(["captured"])
+    expect(ordinaryReads).toBe(0)
+  })
+
+  it("returns a deep snapshot detached from mutable source RichText", () => {
+    const nestedWrapper = { type: "italic", text: "inside" }
+    const nestedText: unknown[] = ["before", nestedWrapper]
+    const source: { text: unknown; type: string } = {
+      type: "bold",
+      text: nestedText,
+    }
+
+    const parsed = telegramRichTextSchema.parse(source) as {
+      text: unknown[]
+      type: string
+    }
+    const parsedNestedWrapper = parsed.text[1] as {
+      text: string
+      type: string
+    }
+
+    expect(parsed).not.toBe(source)
+    expect(parsed.text).not.toBe(nestedText)
+    expect(parsedNestedWrapper).not.toBe(nestedWrapper)
+
+    source.type = "spoiler"
+    source.text = "replaced"
+    nestedText[0] = "mutated"
+    nestedText.push("added")
+    nestedWrapper.text = "mutated"
+
+    expect(parsed).toEqual({
+      type: "bold",
+      text: ["before", { type: "italic", text: "inside" }],
+    })
+  })
+
+  it("normalizes accepted data descriptors into fresh plain containers", () => {
+    const sourceArray = ["source"]
+    Object.defineProperty(sourceArray, "0", {
+      configurable: false,
+      enumerable: false,
+      value: "leaf",
+      writable: false,
+    })
+
+    const source = {} as { text: unknown; type: string }
+    Object.defineProperties(source, {
+      text: {
+        configurable: false,
+        enumerable: true,
+        value: sourceArray,
+        writable: false,
+      },
+      type: {
+        configurable: false,
+        enumerable: true,
+        value: "underline",
+        writable: false,
+      },
+    })
+
+    const parsed = telegramRichTextSchema.parse(source) as {
+      text: unknown[]
+      type: string
+    }
+
+    expect(parsed).not.toBe(source)
+    expect(parsed.text).not.toBe(sourceArray)
+    expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype)
+    expect(Object.getPrototypeOf(parsed.text)).toBe(Array.prototype)
+    expect(Object.getOwnPropertyDescriptor(parsed, "type")).toEqual({
+      configurable: true,
+      enumerable: true,
+      value: "underline",
+      writable: true,
+    })
+    expect(Object.getOwnPropertyDescriptor(parsed, "text")).toEqual({
+      configurable: true,
+      enumerable: true,
+      value: parsed.text,
+      writable: true,
+    })
+    expect(Object.getOwnPropertyDescriptor(parsed.text, "0")).toEqual({
+      configurable: true,
+      enumerable: true,
+      value: "leaf",
+      writable: true,
+    })
+  })
+
   it("rejects values outside the initial RichText slice", () => {
     const values = [
       null,

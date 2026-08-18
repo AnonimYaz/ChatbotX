@@ -469,13 +469,15 @@ const telegramRichTextFormattingTypes = [
 type TelegramRichTextFormattingType =
   (typeof telegramRichTextFormattingTypes)[number]
 
+type TelegramRichTextFormattingWrapper = {
+  type: TelegramRichTextFormattingType
+  text: TelegramRichText
+}
+
 export type TelegramRichText =
   | string
   | [TelegramRichText, ...TelegramRichText[]]
-  | {
-      type: TelegramRichTextFormattingType
-      text: TelegramRichText
-    }
+  | TelegramRichTextFormattingWrapper
 
 export const telegramRichBlockTypes = z.enum([
   "paragraph",
@@ -561,11 +563,20 @@ const addUnicodeCodePointsUpToLimit = (
   return count
 }
 
-type TelegramRichTextPreflightEntry = {
+type TelegramRichTextCanonicalDestination =
+  | { array: TelegramRichText[]; index: number }
+  | { wrapper: TelegramRichTextFormattingWrapper }
+
+type TelegramRichTextCanonicalizationEntry = {
   depth: number
+  destination?: TelegramRichTextCanonicalDestination
   path: TelegramJsonPath
   value: unknown
 }
+
+type TelegramRichTextCanonicalizationResult =
+  | { value: TelegramRichText }
+  | { violation: TelegramJsonViolation }
 
 const telegramRichTextFormattingTypeNames = new Set<string>(
   telegramRichTextFormattingTypes,
@@ -574,15 +585,34 @@ const telegramRichTextFormattingTypeNames = new Set<string>(
 const richTextStructureMessage =
   "RichText must contain only strings, non-empty arrays, or formatting wrappers"
 
-const findTelegramRichTextViolation = (
+const canonicalizeTelegramRichText = (
   root: unknown,
-): TelegramJsonViolation | undefined => {
+): TelegramRichTextCanonicalizationResult => {
   let containerCount = 0
+  let canonicalRoot: TelegramRichText | undefined
   let propertyCount = 0
   let textCodePoints = 0
-  const entries: TelegramRichTextPreflightEntry[] = [
+  const entries: TelegramRichTextCanonicalizationEntry[] = [
     { depth: 0, path: [], value: root },
   ]
+
+  const assignCanonicalValue = (
+    entry: TelegramRichTextCanonicalizationEntry,
+    value: TelegramRichText,
+  ): void => {
+    const { destination } = entry
+    if (!destination) {
+      canonicalRoot = value
+      return
+    }
+
+    if ("array" in destination) {
+      destination.array[destination.index] = value
+      return
+    }
+
+    destination.wrapper.text = value
+  }
 
   try {
     while (entries.length > 0) {
@@ -599,43 +629,70 @@ const findTelegramRichTextViolation = (
         )
         if (textCodePoints > TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS) {
           return {
-            message: `RichText supports at most ${TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS} cumulative Unicode code points`,
-            path: entry.path,
+            violation: {
+              message: `RichText supports at most ${TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS} cumulative Unicode code points`,
+              path: entry.path,
+            },
           }
         }
+        assignCanonicalValue(entry, entry.value)
         continue
       }
 
       if (entry.value === null || typeof entry.value !== "object") {
-        return { message: richTextStructureMessage, path: entry.path }
+        return {
+          violation: { message: richTextStructureMessage, path: entry.path },
+        }
       }
 
       const depth = entry.depth + 1
       if (depth > TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH) {
         return {
-          message: `RichText supports at most ${TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH} levels of nesting`,
-          path: entry.path,
+          violation: {
+            message: `RichText supports at most ${TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH} levels of nesting`,
+            path: entry.path,
+          },
         }
       }
 
       containerCount += 1
       if (containerCount > TELEGRAM_JSON_MAX_NODES) {
         return {
-          message: `RichText supports at most ${TELEGRAM_JSON_MAX_NODES} array or wrapper nodes`,
-          path: entry.path,
+          violation: {
+            message: `RichText supports at most ${TELEGRAM_JSON_MAX_NODES} array or wrapper nodes`,
+            path: entry.path,
+          },
         }
       }
 
       if (Array.isArray(entry.value)) {
         if (Object.getPrototypeOf(entry.value) !== Array.prototype) {
-          return { message: richTextStructureMessage, path: entry.path }
+          return {
+            violation: { message: richTextStructureMessage, path: entry.path },
+          }
         }
 
-        const length = entry.value.length
+        const lengthDescriptor = Object.getOwnPropertyDescriptor(
+          entry.value,
+          "length",
+        )
+        if (
+          !(lengthDescriptor && "value" in lengthDescriptor) ||
+          typeof lengthDescriptor.value !== "number" ||
+          !Number.isInteger(lengthDescriptor.value)
+        ) {
+          return {
+            violation: { message: richTextStructureMessage, path: entry.path },
+          }
+        }
+
+        const length = lengthDescriptor.value
         if (length < 1 || length > TELEGRAM_JSON_MAX_PROPERTIES) {
           return {
-            message: `RichText arrays must contain between 1 and ${TELEGRAM_JSON_MAX_PROPERTIES} items`,
-            path: entry.path,
+            violation: {
+              message: `RichText arrays must contain between 1 and ${TELEGRAM_JSON_MAX_PROPERTIES} items`,
+              path: entry.path,
+            },
           }
         }
 
@@ -644,16 +701,26 @@ const findTelegramRichTextViolation = (
           propertyNames.length !== length + 1 ||
           Object.getOwnPropertySymbols(entry.value).length > 0
         ) {
-          return { message: richTextStructureMessage, path: entry.path }
+          return {
+            violation: { message: richTextStructureMessage, path: entry.path },
+          }
         }
 
         propertyCount += length
         if (propertyCount > TELEGRAM_JSON_MAX_PROPERTIES) {
           return {
-            message: `RichText supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} shared properties and array items`,
-            path: entry.path,
+            violation: {
+              message: `RichText supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} shared properties and array items`,
+              path: entry.path,
+            },
           }
         }
+
+        const canonicalArray = new Array<TelegramRichText>(length)
+        assignCanonicalValue(
+          entry,
+          canonicalArray as [TelegramRichText, ...TelegramRichText[]],
+        )
 
         for (let index = length - 1; index >= 0; index -= 1) {
           const descriptor = Object.getOwnPropertyDescriptor(
@@ -662,12 +729,15 @@ const findTelegramRichTextViolation = (
           )
           if (!(descriptor && "value" in descriptor)) {
             return {
-              message: richTextStructureMessage,
-              path: [...entry.path, index],
+              violation: {
+                message: richTextStructureMessage,
+                path: [...entry.path, index],
+              },
             }
           }
           entries.push({
             depth,
+            destination: { array: canonicalArray, index },
             path: [...entry.path, index],
             value: descriptor.value,
           })
@@ -676,15 +746,19 @@ const findTelegramRichTextViolation = (
       }
 
       if (Object.getPrototypeOf(entry.value) !== Object.prototype) {
-        return { message: richTextStructureMessage, path: entry.path }
+        return {
+          violation: { message: richTextStructureMessage, path: entry.path },
+        }
       }
 
       const propertyNames = Object.getOwnPropertyNames(entry.value)
       propertyCount += propertyNames.length
       if (propertyCount > TELEGRAM_JSON_MAX_PROPERTIES) {
         return {
-          message: `RichText supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} shared properties and array items`,
-          path: entry.path,
+          violation: {
+            message: `RichText supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} shared properties and array items`,
+            path: entry.path,
+          },
         }
       }
 
@@ -704,35 +778,53 @@ const findTelegramRichTextViolation = (
         typeof typeDescriptor.value !== "string" ||
         !telegramRichTextFormattingTypeNames.has(typeDescriptor.value)
       ) {
-        return { message: richTextStructureMessage, path: entry.path }
+        return {
+          violation: { message: richTextStructureMessage, path: entry.path },
+        }
       }
+
+      const canonicalWrapper: TelegramRichTextFormattingWrapper = {
+        type: typeDescriptor.value as TelegramRichTextFormattingType,
+        text: "",
+      }
+      assignCanonicalValue(entry, canonicalWrapper)
 
       entries.push({
         depth,
+        destination: { wrapper: canonicalWrapper },
         path: [...entry.path, "text"],
         value: textDescriptor.value,
       })
     }
   } catch {
-    return { message: richTextStructureMessage, path: [] }
+    return {
+      violation: { message: richTextStructureMessage, path: [] },
+    }
   }
 
-  return
+  if (canonicalRoot === undefined) {
+    return {
+      violation: { message: richTextStructureMessage, path: [] },
+    }
+  }
+
+  return { value: canonicalRoot }
 }
 
 export const telegramRichTextSchema: z.ZodType<TelegramRichText> = z
   .unknown()
-  .superRefine((value, ctx) => {
-    const violation = findTelegramRichTextViolation(value)
-    if (violation) {
+  .transform((value, ctx) => {
+    const result = canonicalizeTelegramRichText(value)
+    if ("violation" in result) {
       ctx.addIssue({
         code: "custom",
-        message: violation.message,
-        path: violation.path,
+        message: result.violation.message,
+        path: result.violation.path,
       })
+      return z.NEVER
     }
+    return result.value
   })
-  .transform((value) => value as TelegramRichText)
 
 const findTelegramJsonViolation = (
   root: unknown,
