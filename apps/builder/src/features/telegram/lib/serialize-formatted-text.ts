@@ -17,6 +17,7 @@ type SerializedFragment = {
 type SerializationState = {
   nodeCount: number
   ownKeyCount: number
+  pendingNodeCount: number
   seenObjects: WeakSet<object>
   textCodeUnits: number
 }
@@ -28,6 +29,32 @@ type ParsedMark = Readonly<{
   kind: "anchor" | "code" | "other"
   openTag: string
 }>
+
+type SerializationContext =
+  | "block"
+  | "blockquote"
+  | "code"
+  | "document"
+  | "inline"
+
+type FragmentAssembly = Readonly<{
+  childCount: number
+  kind: "blockquote" | "codeBlock" | "container"
+  option?: boolean | string
+  separator: string
+}>
+
+type SerializationWork =
+  | Readonly<{
+      context: SerializationContext
+      depth: number
+      kind: "node"
+      value: unknown
+    }>
+  | Readonly<{
+      assembly: FragmentAssembly
+      kind: "assemble"
+    }>
 
 const MAX_SIGNED_64_BIT_INTEGER = 9_223_372_036_854_775_807n
 const MAX_SIGNED_64_BIT_INTEGER_DIGITS = 19
@@ -44,8 +71,6 @@ const TELEGRAM_TIME_FORMAT = /^(?:r|w?D?T?)$/u
 const PREFORMATTED_LANGUAGE = /^[A-Za-z0-9][A-Za-z0-9_+#.-]{0,31}$/u
 const CANONICAL_POSITIVE_INTEGER = /^[1-9][0-9]*$/u
 const TELEGRAM_USER_LINK = /^tg:\/\/user\?id=([1-9][0-9]*)$/u
-const MAILBOX =
-  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/u
 
 const containsHtmlControlCharacter = (value: string): boolean => {
   for (let index = 0; index < value.length; index += 1) {
@@ -354,14 +379,6 @@ const assertSafeLinkTarget = (value: unknown): string => {
     return value
   }
 
-  if (value.startsWith("mailto:")) {
-    const mailbox = value.slice("mailto:".length)
-    if (!MAILBOX.test(mailbox)) {
-      throw new TypeError("Mail link target must contain a valid address")
-    }
-    return value
-  }
-
   let parsed: URL
   try {
     parsed = new URL(value)
@@ -557,7 +574,10 @@ const serializeTextNode = (
       MAX_MARKS_PER_TEXT_NODE,
       state,
     )
-    const parsedMarks = marks.map((mark) => parseMark(mark, state))
+    const parsedMarks: ParsedMark[] = []
+    for (const mark of marks) {
+      parsedMarks.push(parseMark(mark, state))
+    }
     let anchorCount = 0
     let hasCode = false
     for (const mark of parsedMarks) {
@@ -659,188 +679,295 @@ const serializeLocalizedTimeNode = (
   }
 }
 
-const serializeNode = (
-  value: unknown,
-  depth: number,
-  state: SerializationState,
-  context: "block" | "blockquote" | "code" | "document" | "inline",
-): SerializedFragment => {
-  if (depth > TELEGRAM_FORMATTED_TEXT_LIMITS.maxDepth) {
-    throw new RangeError(
-      "Formatted text nesting depth exceeds the allowed limit",
-    )
+const assembleFragment = (
+  assembly: FragmentAssembly,
+  fragments: SerializedFragment[],
+): void => {
+  const firstChildIndex = fragments.length - assembly.childCount
+  if (firstChildIndex < 0) {
+    throw new TypeError("Formatted text fragment assembly is invalid")
   }
-  state.nodeCount += 1
-  if (state.nodeCount > TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes) {
+
+  let html = ""
+  let plainText = ""
+  for (let index = firstChildIndex; index < fragments.length; index += 1) {
+    if (index > firstChildIndex) {
+      html += assembly.separator
+      plainText += assembly.separator
+    }
+    html += fragments[index].html
+    plainText += fragments[index].plainText
+  }
+  fragments.length = firstChildIndex
+
+  if (assembly.kind === "codeBlock") {
+    const escaped = escapeHtmlText(plainText)
+    html =
+      typeof assembly.option === "string"
+        ? `<pre><code class="language-${assembly.option}">${escaped}</code></pre>`
+        : `<pre>${escaped}</pre>`
+  } else if (assembly.kind === "blockquote") {
+    html =
+      assembly.option === true
+        ? `<blockquote expandable>${html}</blockquote>`
+        : `<blockquote>${html}</blockquote>`
+  }
+
+  fragments.push({ html, plainText })
+}
+
+const scheduleChildren = (
+  work: SerializationWork[],
+  children: readonly unknown[],
+  depth: number,
+  context: SerializationContext,
+  assembly: Omit<FragmentAssembly, "childCount">,
+  state: SerializationState,
+): void => {
+  if (
+    state.nodeCount + state.pendingNodeCount >
+    TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes - children.length
+  ) {
     throw new RangeError("Formatted text node work exceeds the allowed limit")
   }
 
-  const properties = readDataProperties(value, "Formatted text node", state)
-  const type = requiredString(properties, "type", "Formatted text node")
-
-  if (context === "code") {
-    if (type !== "text") {
-      throw new TypeError("Code block content must contain text nodes")
-    }
-    assertExactProperties(
-      properties,
-      ["text", "type"],
-      ["text", "type"],
-      "Code block text node",
+  const nextWorkLength = work.length + children.length + 1
+  if (nextWorkLength > TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes) {
+    throw new RangeError(
+      "Formatted text traversal work exceeds the allowed limit",
     )
-    const text = requiredString(properties, "text", "Code block text node")
-    addTextWork(text, state)
-    return { html: escapeHtmlText(text), plainText: text }
   }
 
-  if (type === "doc") {
-    if (context !== "document") {
-      throw new TypeError("Document node is only allowed at the root")
-    }
-    assertExactProperties(
-      properties,
-      ["content", "type"],
-      ["type"],
-      "Document node",
-    )
-    const children = optionalContent(properties, "Document node", state).map(
-      (child) => serializeNode(child, depth + 1, state, "block"),
-    )
-    return {
-      html: children.map(({ html }) => html).join("\n"),
-      plainText: children.map(({ plainText }) => plainText).join("\n"),
-    }
+  state.pendingNodeCount += children.length
+  work.push({
+    assembly: { ...assembly, childCount: children.length },
+    kind: "assemble",
+  })
+  for (let index = children.length - 1; index >= 0; index -= 1) {
+    work.push({ context, depth, kind: "node", value: children[index] })
   }
+}
 
-  if (type === "paragraph") {
-    if (context !== "block" && context !== "blockquote") {
-      throw new TypeError("Paragraph node is only allowed in block content")
-    }
-    assertExactProperties(
-      properties,
-      ["content", "type"],
-      ["type"],
-      "Paragraph node",
-    )
-    const children = optionalContent(properties, "Paragraph node", state).map(
-      (child) => serializeNode(child, depth + 1, state, "inline"),
-    )
-    return {
-      html: children.map(({ html }) => html).join(""),
-      plainText: children.map(({ plainText }) => plainText).join(""),
-    }
-  }
+const serializeWithWorkStack = (
+  document: unknown,
+  state: SerializationState,
+): SerializedFragment => {
+  const work: SerializationWork[] = [
+    { context: "document", depth: 0, kind: "node", value: document },
+  ]
+  const fragments: SerializedFragment[] = []
 
-  if (type === "text") {
-    if (context !== "inline") {
-      throw new TypeError("Text node is only allowed in inline content")
+  while (work.length > 0) {
+    const item = work.pop()
+    if (!item) {
+      throw new TypeError("Formatted text traversal work is invalid")
     }
-    return serializeTextNode(properties, state)
-  }
-
-  if (type === "hardBreak") {
-    if (context !== "inline") {
-      throw new TypeError("Hard break node is only allowed in inline content")
+    if (item.kind === "assemble") {
+      assembleFragment(item.assembly, fragments)
+      continue
     }
-    assertExactProperties(properties, ["type"], ["type"], "Hard break node")
-    return { html: "\n", plainText: "\n" }
-  }
 
-  if (type === "customEmoji") {
-    if (context !== "inline") {
-      throw new TypeError("Custom emoji node is only allowed in inline content")
-    }
-    return serializeCustomEmojiNode(properties, state)
-  }
-
-  if (type === "localizedTime") {
-    if (context !== "inline") {
-      throw new TypeError(
-        "Localized time node is only allowed in inline content",
+    state.pendingNodeCount -= 1
+    if (item.depth > TELEGRAM_FORMATTED_TEXT_LIMITS.maxDepth) {
+      throw new RangeError(
+        "Formatted text nesting depth exceeds the allowed limit",
       )
     }
-    return serializeLocalizedTimeNode(properties, state)
-  }
-
-  if (type === "codeBlock") {
-    if (context !== "block" && context !== "blockquote") {
-      throw new TypeError("Code block node is only allowed in block content")
+    state.nodeCount += 1
+    if (state.nodeCount > TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes) {
+      throw new RangeError("Formatted text node work exceeds the allowed limit")
     }
-    assertExactProperties(
-      properties,
-      ["attrs", "content", "type"],
-      ["type"],
-      "Code block node",
+
+    const properties = readDataProperties(
+      item.value,
+      "Formatted text node",
+      state,
     )
-    let language: string | undefined
-    if (properties.has("attrs")) {
-      const attrs = readDataProperties(
-        properties.get("attrs"),
-        "Code block attrs",
+    const type = requiredString(properties, "type", "Formatted text node")
+
+    if (item.context === "code") {
+      if (type !== "text") {
+        throw new TypeError("Code block content must contain text nodes")
+      }
+      assertExactProperties(
+        properties,
+        ["text", "type"],
+        ["text", "type"],
+        "Code block text node",
+      )
+      const text = requiredString(properties, "text", "Code block text node")
+      addTextWork(text, state)
+      fragments.push({ html: escapeHtmlText(text), plainText: text })
+      continue
+    }
+
+    if (type === "doc") {
+      if (item.context !== "document") {
+        throw new TypeError("Document node is only allowed at the root")
+      }
+      assertExactProperties(
+        properties,
+        ["content", "type"],
+        ["type"],
+        "Document node",
+      )
+      const children = optionalContent(properties, "Document node", state)
+      scheduleChildren(
+        work,
+        children,
+        item.depth + 1,
+        "block",
+        { kind: "container", separator: "\n" },
         state,
       )
-      assertExactProperties(attrs, ["language"], [], "Code block attrs")
-      if (attrs.has("language")) {
-        const candidate = requiredString(attrs, "language", "Code block attrs")
-        if (candidate.length > 32 || !PREFORMATTED_LANGUAGE.test(candidate)) {
-          throw new TypeError("Preformatted language is invalid")
-        }
-        language = candidate
-      }
+      continue
     }
-    const content = optionalContent(properties, "Code block node", state)
-    const children = content.map((child) =>
-      serializeNode(child, depth + 1, state, "code"),
-    )
-    const plainText = children.map((child) => child.plainText).join("")
-    const escaped = escapeHtmlText(plainText)
-    return {
-      html: language
-        ? `<pre><code class="language-${language}">${escaped}</code></pre>`
-        : `<pre>${escaped}</pre>`,
-      plainText,
-    }
-  }
 
-  if (type === "blockquote") {
-    if (context !== "block") {
-      throw new TypeError("Blockquote nesting is not allowed")
-    }
-    assertExactProperties(
-      properties,
-      ["attrs", "content", "type"],
-      ["type"],
-      "Blockquote node",
-    )
-    let expandable = false
-    if (properties.has("attrs")) {
-      const attrs = readDataProperties(
-        properties.get("attrs"),
-        "Blockquote attrs",
+    if (type === "paragraph") {
+      if (item.context !== "block" && item.context !== "blockquote") {
+        throw new TypeError("Paragraph node is only allowed in block content")
+      }
+      assertExactProperties(
+        properties,
+        ["content", "type"],
+        ["type"],
+        "Paragraph node",
+      )
+      const children = optionalContent(properties, "Paragraph node", state)
+      scheduleChildren(
+        work,
+        children,
+        item.depth + 1,
+        "inline",
+        { kind: "container", separator: "" },
         state,
       )
-      assertExactProperties(attrs, ["expandable"], [], "Blockquote attrs")
-      if (attrs.has("expandable")) {
-        if (typeof attrs.get("expandable") !== "boolean") {
-          throw new TypeError("Blockquote expandable attr must be boolean")
-        }
-        expandable = attrs.get("expandable") === true
+      continue
+    }
+
+    if (type === "text") {
+      if (item.context !== "inline") {
+        throw new TypeError("Text node is only allowed in inline content")
       }
+      fragments.push(serializeTextNode(properties, state))
+      continue
     }
-    const children = optionalContent(properties, "Blockquote node", state).map(
-      (child) => serializeNode(child, depth + 1, state, "blockquote"),
-    )
-    const html = children.map((child) => child.html).join("\n")
-    const plainText = children.map((child) => child.plainText).join("\n")
-    return {
-      html: expandable
-        ? `<blockquote expandable>${html}</blockquote>`
-        : `<blockquote>${html}</blockquote>`,
-      plainText,
+
+    if (type === "hardBreak") {
+      if (item.context !== "inline") {
+        throw new TypeError("Hard break node is only allowed in inline content")
+      }
+      assertExactProperties(properties, ["type"], ["type"], "Hard break node")
+      fragments.push({ html: "\n", plainText: "\n" })
+      continue
     }
+
+    if (type === "customEmoji") {
+      if (item.context !== "inline") {
+        throw new TypeError(
+          "Custom emoji node is only allowed in inline content",
+        )
+      }
+      fragments.push(serializeCustomEmojiNode(properties, state))
+      continue
+    }
+
+    if (type === "localizedTime") {
+      if (item.context !== "inline") {
+        throw new TypeError(
+          "Localized time node is only allowed in inline content",
+        )
+      }
+      fragments.push(serializeLocalizedTimeNode(properties, state))
+      continue
+    }
+
+    if (type === "codeBlock") {
+      if (item.context !== "block" && item.context !== "blockquote") {
+        throw new TypeError("Code block node is only allowed in block content")
+      }
+      assertExactProperties(
+        properties,
+        ["attrs", "content", "type"],
+        ["type"],
+        "Code block node",
+      )
+      let language: string | undefined
+      if (properties.has("attrs")) {
+        const attrs = readDataProperties(
+          properties.get("attrs"),
+          "Code block attrs",
+          state,
+        )
+        assertExactProperties(attrs, ["language"], [], "Code block attrs")
+        if (attrs.has("language")) {
+          const candidate = requiredString(
+            attrs,
+            "language",
+            "Code block attrs",
+          )
+          if (candidate.length > 32 || !PREFORMATTED_LANGUAGE.test(candidate)) {
+            throw new TypeError("Preformatted language is invalid")
+          }
+          language = candidate
+        }
+      }
+      const children = optionalContent(properties, "Code block node", state)
+      scheduleChildren(
+        work,
+        children,
+        item.depth + 1,
+        "code",
+        { kind: "codeBlock", option: language, separator: "" },
+        state,
+      )
+      continue
+    }
+
+    if (type === "blockquote") {
+      if (item.context !== "block") {
+        throw new TypeError("Blockquote nesting is not allowed")
+      }
+      assertExactProperties(
+        properties,
+        ["attrs", "content", "type"],
+        ["type"],
+        "Blockquote node",
+      )
+      let expandable = false
+      if (properties.has("attrs")) {
+        const attrs = readDataProperties(
+          properties.get("attrs"),
+          "Blockquote attrs",
+          state,
+        )
+        assertExactProperties(attrs, ["expandable"], [], "Blockquote attrs")
+        if (attrs.has("expandable")) {
+          if (typeof attrs.get("expandable") !== "boolean") {
+            throw new TypeError("Blockquote expandable attr must be boolean")
+          }
+          expandable = attrs.get("expandable") === true
+        }
+      }
+      const children = optionalContent(properties, "Blockquote node", state)
+      scheduleChildren(
+        work,
+        children,
+        item.depth + 1,
+        "blockquote",
+        { kind: "blockquote", option: expandable, separator: "\n" },
+        state,
+      )
+      continue
+    }
+
+    throw new TypeError("Unsupported formatted text node")
   }
 
-  throw new TypeError("Unsupported formatted text node")
+  if (fragments.length !== 1) {
+    throw new TypeError("Formatted text fragment assembly is invalid")
+  }
+  return fragments[0]
 }
 
 export const serializeFormattedText = (
@@ -849,9 +976,10 @@ export const serializeFormattedText = (
   const state: SerializationState = {
     nodeCount: 0,
     ownKeyCount: 0,
+    pendingNodeCount: 1,
     seenObjects: new WeakSet<object>(),
     textCodeUnits: 0,
   }
-  const serialized = serializeNode(document, 0, state, "document")
+  const serialized = serializeWithWorkStack(document, state)
   return Object.freeze(serialized)
 }

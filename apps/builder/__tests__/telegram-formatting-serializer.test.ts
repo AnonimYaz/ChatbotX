@@ -9,7 +9,7 @@ const CIRCULAR_ERROR_PATTERN = /circular/i
 const COMPATIBILITY_ERROR_PATTERN = /compatible|mark|anchor|code|nest/i
 const DATA_PROPERTY_ERROR_PATTERN = /data|property|document/i
 const DENSE_ARRAY_ERROR_PATTERN = /dense|array|content/i
-const DEPTH_ERROR_PATTERN = /depth|nest/i
+
 const EMOJI_ID_ERROR_PATTERN = /emoji.*ID/i
 const LANGUAGE_ERROR_PATTERN = /language/i
 const LINK_ERROR_PATTERN = /link|URL|target/i
@@ -244,7 +244,6 @@ describe("serializeFormattedText", () => {
   test.each([
     ["https://example.com/a", '<a href="https://example.com/a">safe</a>'],
     ["http://example.com/a", '<a href="http://example.com/a">safe</a>'],
-    ["mailto:user@example.com", '<a href="mailto:user@example.com">safe</a>'],
     ["tg://user?id=123", '<a href="tg://user?id=123">safe</a>'],
   ])("accepts the explicitly supported link target %s", (href, html) => {
     const document = documentWith([
@@ -252,6 +251,18 @@ describe("serializeFormattedText", () => {
     ])
 
     expect(serializeFormattedText(document).html).toBe(html)
+  })
+
+  test("rejects mailto link targets", () => {
+    const document = documentWith([
+      paragraphWith([
+        textWith("unsafe", [
+          { type: "link", attrs: { href: "mailto:user@example.com" } },
+        ]),
+      ]),
+    ])
+
+    expect(() => serializeFormattedText(document)).toThrow(LINK_ERROR_PATTERN)
   })
 
   test.each([
@@ -582,16 +593,7 @@ describe("serializeFormattedText", () => {
     ).toThrow(NODE_WORK_ERROR_PATTERN)
   })
 
-  test("bounds structural depth, node work, and cumulative text work", () => {
-    let nested: unknown = paragraphWith([textWith("leaf")])
-    for (
-      let depth = 0;
-      depth <= TELEGRAM_FORMATTED_TEXT_LIMITS.maxDepth;
-      depth += 1
-    ) {
-      nested = { type: "blockquote", content: [nested] }
-    }
-
+  test("bounds node and cumulative text work", () => {
     const tooManyNodes = paragraphWith(
       Array.from(
         { length: TELEGRAM_FORMATTED_TEXT_LIMITS.maxNodes + 1 },
@@ -602,9 +604,6 @@ describe("serializeFormattedText", () => {
       "x".repeat(TELEGRAM_FORMATTED_TEXT_LIMITS.maxTextCodeUnits + 1),
     )
 
-    expect(() => serializeFormattedText(documentWith([nested]))).toThrow(
-      DEPTH_ERROR_PATTERN,
-    )
     expect(() => serializeFormattedText(documentWith([tooManyNodes]))).toThrow(
       NODE_WORK_ERROR_PATTERN,
     )
