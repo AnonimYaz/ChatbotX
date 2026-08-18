@@ -25,12 +25,17 @@ vi.mock("../src/lib/logger", () => ({
 import { messageHandlers } from "../src/handlers/message"
 import { sendFlowStep } from "../src/handlers/message/outgoing-message"
 import {
+  preflightFlowTelegramMetadata,
+  type TelegramOutboundMetadataPlan,
+} from "../src/handlers/message/outgoing-message/metadata-preflight"
+import {
   convertFlowStepAudio,
   convertFlowStepFile,
   convertFlowStepImage,
   convertFlowStepVideo,
 } from "../src/handlers/message/outgoing-message/send-attachment"
 import { convertFlowStepCarousel } from "../src/handlers/message/outgoing-message/send-carousel"
+import { convertFlowStepQuickReply } from "../src/handlers/message/outgoing-message/send-quick-reply"
 import { convertFlowStepText } from "../src/handlers/message/outgoing-message/send-text"
 
 const CUSTOM_EMOJI_ID = "5368324170671202286"
@@ -349,6 +354,125 @@ describe("Telegram rich flow steps", () => {
         reply_markup: undefined,
       },
     })
+  })
+
+  test.each([
+    [
+      "text",
+      convertFlowStepText,
+      {
+        id: "text-plan-miss",
+        stepType: "sendText",
+        text: "Text",
+        buttons: [],
+        telegram: { protectContent: true },
+      },
+    ],
+    [
+      "image",
+      convertFlowStepImage,
+      {
+        id: "image-plan-miss",
+        stepType: "sendImage",
+        url: "https://example.com/image.jpg",
+        buttons: [],
+        telegram: { protectContent: true },
+      },
+    ],
+    [
+      "video",
+      convertFlowStepVideo,
+      {
+        id: "video-plan-miss",
+        stepType: "sendVideo",
+        url: "https://example.com/video.mp4",
+        buttons: [],
+        telegram: { protectContent: true },
+      },
+    ],
+    [
+      "audio",
+      convertFlowStepAudio,
+      {
+        id: "audio-plan-miss",
+        stepType: "sendAudio",
+        url: "https://example.com/audio.mp3",
+        buttons: [],
+        telegram: { protectContent: true },
+      },
+    ],
+    [
+      "file",
+      convertFlowStepFile,
+      {
+        id: "file-plan-miss",
+        stepType: "sendFile",
+        url: "https://example.com/file.pdf",
+        buttons: [],
+        telegram: { protectContent: true },
+      },
+    ],
+    [
+      "quick reply",
+      convertFlowStepQuickReply,
+      {
+        id: "quick-plan-miss",
+        stepType: "sendQuickReply",
+        message: "Choose",
+        buttons: [],
+        telegram: { protectContent: true },
+      },
+    ],
+    [
+      "carousel card",
+      (
+        props: Parameters<typeof convertFlowStepCarousel>[0],
+        plan: TelegramOutboundMetadataPlan,
+      ) => convertFlowStepCarousel(props, undefined, plan),
+      {
+        id: "carousel-plan-miss",
+        stepType: "sendCarousel",
+        cards: [
+          {
+            id: "card-plan-miss",
+            stepType: "sendCard",
+            title: "Card",
+            buttons: [],
+            telegram: { protectContent: true },
+          },
+        ],
+      },
+    ],
+  ] as const)("does not read raw %s Telegram metadata after a canonical plan lookup misses", (_label, converter, step) => {
+    const cards = "cards" in step ? step.cards : []
+    const plan = preflightFlowTelegramMetadata({
+      step,
+      telegramMetadataEnvelope: JSON.stringify({
+        root: { id: step.id },
+        buttons: [],
+        cards: cards.map((card) => ({ id: card.id, buttons: [] })),
+      }),
+    })
+    expect(plan).not.toBeNull()
+
+    const convert = converter as unknown as (
+      props: unknown,
+      plan: TelegramOutboundMetadataPlan,
+    ) => Iterable<Record<string, unknown>>
+    const [payload] = Array.from(
+      convert(
+        {
+          data: {
+            contact,
+            flowId: "flow-1",
+            step,
+          },
+        },
+        plan as TelegramOutboundMetadataPlan,
+      ),
+    )
+
+    expect(payload).not.toHaveProperty("protect_content")
   })
 
   test.each([

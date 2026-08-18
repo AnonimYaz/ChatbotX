@@ -39,9 +39,9 @@ export function* convertFlowStepText(
     ),
   ]
   const options =
-    plan === null
-      ? undefined
-      : (plan?.options.get(step) ?? getTelegramOptions(step, step.text))
+    plan === undefined
+      ? getTelegramOptions(step, step.text)
+      : plan?.options.get(step)
   const replyMarkup =
     options?.keyboardMode === "reply"
       ? buildReplyKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)

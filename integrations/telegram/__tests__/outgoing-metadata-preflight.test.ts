@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest"
 
+import { preflightFlowTelegramMetadata } from "../src/handlers/message/outgoing-message/metadata-preflight"
 import {
   canonicalizeTelegramMetadata,
   MAX_TELEGRAM_PREFLIGHT_DEPTH,
@@ -144,5 +145,140 @@ describe("Telegram outgoing metadata preflight limits", () => {
 
     expect(canonicalizeTelegramMetadata(value)).toBeUndefined()
     expect(trapCalls).toBe(0)
+  })
+})
+
+describe("Telegram flow metadata carrier matching", () => {
+  const envelope = (input: {
+    buttons?: { id: string }[]
+    cards?: { buttons: { id: string }[]; id: string }[]
+    rootId?: string
+  }) =>
+    JSON.stringify({
+      root: { id: input.rootId ?? "step-1" },
+      buttons: input.buttons ?? [],
+      cards: input.cards ?? [],
+    })
+
+  test("rejects sparse carrier arrays by their actual length", () => {
+    const sparseButtons = new Array(1)
+
+    expect(
+      preflightFlowTelegramMetadata({
+        step: { id: "step-1", stepType: "sendText", buttons: sparseButtons },
+        telegramMetadataEnvelope: envelope({ buttons: [] }),
+      }),
+    ).toBeNull()
+  })
+
+  test.each([
+    [
+      "non-object root button",
+      { id: "step-1", stepType: "sendText", buttons: [null] },
+      envelope({ buttons: [] }),
+    ],
+    [
+      "proxy card",
+      {
+        id: "step-1",
+        stepType: "sendCarousel",
+        buttons: [],
+        cards: [new Proxy({ id: "card-1", buttons: [] }, {})],
+      },
+      envelope({ cards: [] }),
+    ],
+  ])("rejects a %s instead of shrinking the carrier count", (_label, step, telegramMetadataEnvelope) => {
+    expect(
+      preflightFlowTelegramMetadata({ step, telegramMetadataEnvelope }),
+    ).toBeNull()
+  })
+
+  test("rejects duplicate carrier object identities operation-wide", () => {
+    const repeated = { id: "button-1" }
+
+    expect(
+      preflightFlowTelegramMetadata({
+        step: {
+          id: "step-1",
+          stepType: "sendText",
+          buttons: [repeated, repeated],
+        },
+        telegramMetadataEnvelope: envelope({
+          buttons: [{ id: "button-1" }, { id: "button-1" }],
+        }),
+      }),
+    ).toBeNull()
+  })
+
+  test.each([
+    [
+      "root buttons",
+      {
+        step: {
+          id: "step-1",
+          stepType: "sendText",
+          buttons: [{ id: "duplicate" }, { id: "duplicate" }],
+        },
+        telegramMetadataEnvelope: envelope({
+          buttons: [{ id: "duplicate" }, { id: "duplicate" }],
+        }),
+      },
+    ],
+    [
+      "quick replies",
+      {
+        step: { id: "step-1", stepType: "sendText", buttons: [] },
+        quickReplies: [{ id: "duplicate" }, { id: "duplicate" }],
+        telegramMetadataEnvelope: envelope({
+          buttons: [{ id: "duplicate" }, { id: "duplicate" }],
+        }),
+      },
+    ],
+    [
+      "cards",
+      {
+        step: {
+          id: "step-1",
+          stepType: "sendCarousel",
+          buttons: [],
+          cards: [
+            { id: "duplicate", buttons: [] },
+            { id: "duplicate", buttons: [] },
+          ],
+        },
+        telegramMetadataEnvelope: envelope({
+          cards: [
+            { id: "duplicate", buttons: [] },
+            { id: "duplicate", buttons: [] },
+          ],
+        }),
+      },
+    ],
+    [
+      "card buttons",
+      {
+        step: {
+          id: "step-1",
+          stepType: "sendCarousel",
+          buttons: [],
+          cards: [
+            {
+              id: "card-1",
+              buttons: [{ id: "duplicate" }, { id: "duplicate" }],
+            },
+          ],
+        },
+        telegramMetadataEnvelope: envelope({
+          cards: [
+            {
+              id: "card-1",
+              buttons: [{ id: "duplicate" }, { id: "duplicate" }],
+            },
+          ],
+        }),
+      },
+    ],
+  ])("rejects duplicate positional IDs across %s", (_label, input) => {
+    expect(preflightFlowTelegramMetadata(input)).toBeNull()
   })
 })

@@ -39,9 +39,9 @@ export function* convertFlowStepQuickReply(
     }),
   )
   const options =
-    plan === null
-      ? undefined
-      : (plan?.options.get(step) ?? getTelegramOptions(step, step.message))
+    plan === undefined
+      ? getTelegramOptions(step, step.message)
+      : plan?.options.get(step)
   const replyMarkup =
     options?.keyboardMode === "reply"
       ? buildReplyKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)

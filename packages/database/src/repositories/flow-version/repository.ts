@@ -1,6 +1,8 @@
 import {
+  type BaseStepSchema,
   type FlowNode,
   flowVersionSchema,
+  isQuickReplyCarrierStep,
   telegramButtonAppearanceSchema,
   telegramMessageOptionsSchema,
 } from "@chatbotx.io/flow-config"
@@ -20,9 +22,6 @@ export const MAX_FLOW_NODES_JSON_BYTES = 4 * 1024 * 1024
 export const MAX_TELEGRAM_METADATA_ENVELOPE_BYTES = 64 * 1024
 
 const flowNodesSchema = z.array(flowVersionSchema)
-const flowVersionExecutionProvenance = Symbol(
-  "flowVersionExecutionTelegramMetadata",
-)
 
 type TelegramMetadataCarrier<T> = {
   id: string
@@ -47,16 +46,20 @@ type TelegramMetadataEnvelope = {
 
 export type ParsedFlowNodesText = {
   nodes: FlowNode[]
-  telegramMetadataByStep: WeakMap<object, string>
 }
 
 export type FlowVersionForExecution = Omit<FlowVersionModel, "nodes"> & {
   nodes: FlowNode[]
 }
 
-type FlowVersionWithProvenance = FlowVersionForExecution & {
-  [flowVersionExecutionProvenance]?: WeakMap<object, string>
-}
+type ReadonlyEnvelopeLookup = Readonly<{
+  get: (step: object) => string | undefined
+}>
+
+const telegramMetadataByFlowVersion = new WeakMap<
+  FlowVersionForExecution,
+  ReadonlyEnvelopeLookup
+>()
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value)
@@ -188,8 +191,8 @@ const buildTelegramMetadataEnvelope = (props: {
 
 const buildTelegramMetadataEnvelopes = (
   nodes: FlowNode[],
-): WeakMap<object, string> => {
-  const output = new WeakMap<object, string>()
+): ReadonlyEnvelopeLookup => {
+  const values = new WeakMap<object, string>()
 
   for (const node of nodes) {
     const details: unknown = node.data.details
@@ -197,24 +200,39 @@ const buildTelegramMetadataEnvelopes = (
       continue
     }
 
+    let quickReplyCarrier: Record<string, unknown> | undefined
+    for (let index = details.steps.length - 1; index >= 0; index -= 1) {
+      const candidate = details.steps[index]
+      if (
+        isRecord(candidate) &&
+        isQuickReplyCarrierStep("telegram", candidate as BaseStepSchema)
+      ) {
+        quickReplyCarrier = candidate
+        break
+      }
+    }
+
     for (const step of details.steps) {
       if (!isRecord(step)) {
         continue
       }
       const envelope = buildTelegramMetadataEnvelope({
-        quickReplies: details.quickReplies,
+        quickReplies:
+          step === quickReplyCarrier ? details.quickReplies : undefined,
         step,
       })
       if (envelope !== undefined) {
-        output.set(step, envelope)
+        values.set(step, envelope)
       }
     }
   }
 
-  return output
+  return Object.freeze({ get: (step: object) => values.get(step) })
 }
 
-export const parseFlowNodesText = (nodesText: string): ParsedFlowNodesText => {
+const parseFlowNodesTextForExecution = (
+  nodesText: string,
+): ParsedFlowNodesText & { telegramMetadataByStep: ReadonlyEnvelopeLookup } => {
   if (Buffer.byteLength(nodesText, "utf8") > MAX_FLOW_NODES_JSON_BYTES) {
     throw new Error("FlowVersion nodes JSON exceeds the byte limit")
   }
@@ -239,6 +257,10 @@ export const parseFlowNodesText = (nodesText: string): ParsedFlowNodesText => {
     telegramMetadataByStep: buildTelegramMetadataEnvelopes(nodes),
   }
 }
+
+export const parseFlowNodesText = (nodesText: string): ParsedFlowNodesText => ({
+  nodes: parseFlowNodesTextForExecution(nodesText).nodes,
+})
 
 const flowVersionColumns = getTableColumns(flowVersionModel)
 const { nodes: flowVersionNodesColumn, ...flowVersionColumnsWithoutNodes } =
@@ -308,15 +330,13 @@ export const loadFlowVersionForExecution = async (props: {
     }
   }
 
-  const parsed = parseFlowNodesText(row.nodesText)
+  const parsed = parseFlowNodesTextForExecution(row.nodesText)
   const { nodesText: _nodesText, ...rowWithoutNodesText } = row
-  const flowVersion: FlowVersionWithProvenance = {
+  const flowVersion: FlowVersionForExecution = {
     ...rowWithoutNodesText,
     nodes: parsed.nodes,
   }
-  Object.defineProperty(flowVersion, flowVersionExecutionProvenance, {
-    value: parsed.telegramMetadataByStep,
-  })
+  telegramMetadataByFlowVersion.set(flowVersion, parsed.telegramMetadataByStep)
 
   return {
     flowVersion,
@@ -328,6 +348,6 @@ export const getFlowStepTelegramMetadataEnvelope = (
   flowVersion: object,
   step: object,
 ): string | undefined =>
-  (flowVersion as FlowVersionWithProvenance)[
-    flowVersionExecutionProvenance
-  ]?.get(step)
+  telegramMetadataByFlowVersion
+    .get(flowVersion as FlowVersionForExecution)
+    ?.get(step)

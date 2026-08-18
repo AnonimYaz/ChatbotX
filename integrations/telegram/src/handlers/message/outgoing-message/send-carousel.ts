@@ -52,12 +52,16 @@ export function* convertFlowStepCarousel(
             }),
           )
         : []
-    const options =
-      optionsOverride === null || plan === null
-        ? undefined
-        : (optionsOverride ??
-          plan?.options.get(card) ??
-          getTelegramOptions(card, text))
+    let options: TelegramOutgoingOptions | undefined
+    if (optionsOverride === null || plan === null) {
+      options = undefined
+    } else if (optionsOverride !== undefined) {
+      options = optionsOverride
+    } else if (plan === undefined) {
+      options = getTelegramOptions(card, text)
+    } else {
+      options = plan.options.get(card)
+    }
     let replyMarkup:
       | ReturnType<typeof buildInlineKeyboardFromButtons>
       | ReturnType<typeof buildReplyKeyboardFromButtons>

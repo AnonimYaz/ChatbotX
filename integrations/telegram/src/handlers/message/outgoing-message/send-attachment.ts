@@ -73,9 +73,7 @@ export function* convertFlowStepImage(
   }
 
   const options =
-    plan === null
-      ? undefined
-      : (plan?.options.get(step) ?? getTelegramOptions(step))
+    plan === undefined ? getTelegramOptions(step) : plan?.options.get(step)
   const buttons = buildButtons(props, plan)
   yield buildTelegramMediaPayload({
     chatId,
@@ -102,9 +100,7 @@ export function* convertFlowStepVideo(
   }
 
   const options =
-    plan === null
-      ? undefined
-      : (plan?.options.get(step) ?? getTelegramOptions(step))
+    plan === undefined ? getTelegramOptions(step) : plan?.options.get(step)
   const buttons = buildButtons(props, plan)
   yield buildTelegramMediaPayload({
     chatId,
@@ -132,9 +128,7 @@ export function* convertFlowStepAudio(
   }
 
   const options =
-    plan === null
-      ? undefined
-      : (plan?.options.get(step) ?? getTelegramOptions(step))
+    plan === undefined ? getTelegramOptions(step) : plan?.options.get(step)
   const buttons = buildButtons(props, plan)
   yield buildTelegramMediaPayload({
     chatId,
@@ -161,9 +155,7 @@ export function* convertFlowStepFile(
   }
 
   const options =
-    plan === null
-      ? undefined
-      : (plan?.options.get(step) ?? getTelegramOptions(step))
+    plan === undefined ? getTelegramOptions(step) : plan?.options.get(step)
   const buttons = buildButtons(props, plan)
   yield buildTelegramMediaPayload({
     chatId,

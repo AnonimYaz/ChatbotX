@@ -184,31 +184,69 @@ const readOwnDataProperty = (
   return { present: true, value: descriptor.value }
 }
 
-const visitArray = (
-  value: unknown,
-  visit: (entry: unknown) => void,
-): boolean => {
-  if (!Array.isArray(value) || isProxy(value)) {
-    return false
-  }
-  if (value.length > MAX_OUTBOUND_METADATA_CARRIERS) {
-    return false
-  }
-  for (let index = 0; index < value.length; index += 1) {
-    const entry = readOwnDataProperty(value, String(index))
-    if (!entry?.present) {
-      return false
-    }
-    visit(entry.value)
-  }
-  return true
-}
-
 const ownString = (carrier: unknown, key: string): string | undefined => {
   const property = readOwnDataProperty(carrier, key)
   return property?.present && typeof property.value === "string"
     ? property.value
     : undefined
+}
+
+const readCarrierArray = (value: unknown): object[] | undefined => {
+  if (
+    !Array.isArray(value) ||
+    isProxy(value) ||
+    value.length > MAX_OUTBOUND_METADATA_CARRIERS
+  ) {
+    return
+  }
+
+  const carriers: object[] = []
+  for (let index = 0; index < value.length; index += 1) {
+    const entry = readOwnDataProperty(value, String(index))
+    if (
+      !entry?.present ||
+      typeof entry.value !== "object" ||
+      entry.value === null ||
+      isProxy(entry.value)
+    ) {
+      return
+    }
+    carriers.push(entry.value)
+  }
+  return carriers
+}
+
+const readOptionalCarrierArray = (
+  carrier: object,
+  key: string,
+): object[] | undefined => {
+  const property = readOwnDataProperty(carrier, key)
+  if (!property) {
+    return
+  }
+  if (!property.present || property.value === undefined) {
+    return []
+  }
+  return readCarrierArray(property.value)
+}
+
+const registerCarrier = (props: {
+  carrier: object
+  expectedId: string
+  identities: WeakSet<object>
+  ids: Set<string>
+}): boolean => {
+  const id = ownString(props.carrier, "id")
+  if (
+    id !== props.expectedId ||
+    props.identities.has(props.carrier) ||
+    props.ids.has(id)
+  ) {
+    return false
+  }
+  props.identities.add(props.carrier)
+  props.ids.add(id)
+  return true
 }
 
 export const preflightManualTelegramMetadata = (input: {
@@ -230,13 +268,20 @@ export const preflightManualTelegramMetadata = (input: {
       return null
     }
 
-    const quickReplies = input.quickReplies ?? []
-    if (parsedEnvelope.buttons.length !== quickReplies.length) {
+    const quickReplies =
+      input.quickReplies === undefined
+        ? []
+        : readCarrierArray(input.quickReplies)
+    if (
+      !quickReplies ||
+      parsedEnvelope.buttons.length !== quickReplies.length
+    ) {
       return null
     }
     if (
       typeof input.contentAttributes !== "object" ||
-      input.contentAttributes === null
+      input.contentAttributes === null ||
+      isProxy(input.contentAttributes)
     ) {
       return null
     }
@@ -299,69 +344,98 @@ export const preflightFlowTelegramMetadata = (input: {
     if (typeof step !== "object" || step === null || isProxy(step)) {
       return null
     }
-    if (ownString(step, "id") !== parsedEnvelope.root.id) {
-      return null
-    }
 
-    const stepButtons: object[] = []
-    const stepButtonsProperty = readOwnDataProperty(step, "buttons")
-    if (!stepButtonsProperty) {
-      return null
-    }
+    const identities = new WeakSet<object>()
+    const ids = new Set<string>()
     if (
-      stepButtonsProperty.present &&
-      stepButtonsProperty.value !== undefined &&
-      !visitArray(stepButtonsProperty.value, (button) => {
-        if (typeof button === "object" && button !== null) {
-          stepButtons.push(button)
-        }
+      !registerCarrier({
+        carrier: step,
+        expectedId: parsedEnvelope.root.id,
+        identities,
+        ids,
       })
     ) {
       return null
     }
 
-    const quickReplies: object[] = []
-    if (
-      input.quickReplies !== undefined &&
-      !visitArray(input.quickReplies, (button) => {
-        if (typeof button === "object" && button !== null) {
-          quickReplies.push(button)
-        }
-      })
-    ) {
+    const stepButtons = readOptionalCarrierArray(step, "buttons")
+    const quickReplies =
+      input.quickReplies === undefined
+        ? []
+        : readCarrierArray(input.quickReplies)
+    if (!(stepButtons && quickReplies)) {
       return null
     }
+
     const rootButtons = [...stepButtons, ...quickReplies]
-    if (
-      rootButtons.length !== parsedEnvelope.buttons.length ||
-      rootButtons.length !== stepButtons.length + quickReplies.length
-    ) {
+    if (rootButtons.length !== parsedEnvelope.buttons.length) {
       return null
+    }
+    for (const [index, button] of rootButtons.entries()) {
+      const envelopeButton = parsedEnvelope.buttons[index]
+      if (!envelopeButton) {
+        return null
+      }
+      if (
+        !registerCarrier({
+          carrier: button,
+          expectedId: envelopeButton.id,
+          identities,
+          ids,
+        })
+      ) {
+        return null
+      }
+    }
+
+    const cards = readOptionalCarrierArray(step, "cards")
+    if (!cards || cards.length !== parsedEnvelope.cards.length) {
+      return null
+    }
+
+    const cardButtonsByCard = new WeakMap<object, object[]>()
+    for (const [cardIndex, card] of cards.entries()) {
+      const envelopeCard = parsedEnvelope.cards[cardIndex]
+      if (!envelopeCard) {
+        return null
+      }
+      if (
+        !registerCarrier({
+          carrier: card,
+          expectedId: envelopeCard.id,
+          identities,
+          ids,
+        })
+      ) {
+        return null
+      }
+
+      const cardButtons = readOptionalCarrierArray(card, "buttons")
+      if (!cardButtons || cardButtons.length !== envelopeCard.buttons.length) {
+        return null
+      }
+      for (const [buttonIndex, button] of cardButtons.entries()) {
+        const envelopeButton = envelopeCard.buttons[buttonIndex]
+        if (!envelopeButton) {
+          return null
+        }
+        if (
+          !registerCarrier({
+            carrier: button,
+            expectedId: envelopeButton.id,
+            identities,
+            ids,
+          })
+        ) {
+          return null
+        }
+      }
+      cardButtonsByCard.set(card, cardButtons)
     }
 
     const text = ownString(step, "text") ?? ownString(step, "message")
     const rootOptions = inspectTelegramOptions(parsedEnvelope.root, text)
     if (rootOptions.state === "invalid") {
-      return null
-    }
-
-    const cards: object[] = []
-    const cardsProperty = readOwnDataProperty(step, "cards")
-    if (!cardsProperty) {
-      return null
-    }
-    if (
-      cardsProperty.present &&
-      cardsProperty.value !== undefined &&
-      !visitArray(cardsProperty.value, (card) => {
-        if (typeof card === "object" && card !== null && !isProxy(card)) {
-          cards.push(card)
-        }
-      })
-    ) {
-      return null
-    }
-    if (cards.length !== parsedEnvelope.cards.length) {
       return null
     }
 
@@ -372,7 +446,7 @@ export const preflightFlowTelegramMetadata = (input: {
 
     for (const [index, button] of rootButtons.entries()) {
       const envelopeButton = parsedEnvelope.buttons[index]
-      if (!envelopeButton || ownString(button, "id") !== envelopeButton.id) {
+      if (!envelopeButton) {
         return null
       }
       const appearance = inspectTelegramButtonAppearance(envelopeButton)
@@ -386,10 +460,8 @@ export const preflightFlowTelegramMetadata = (input: {
 
     for (const [cardIndex, card] of cards.entries()) {
       const envelopeCard = parsedEnvelope.cards[cardIndex]
-      if (!envelopeCard) {
-        return null
-      }
-      if (ownString(card, "id") !== envelopeCard.id) {
+      const cardButtons = cardButtonsByCard.get(card)
+      if (!(envelopeCard && cardButtons)) {
         return null
       }
       const cardText = [ownString(card, "title"), ownString(card, "subtitle")]
@@ -403,28 +475,9 @@ export const preflightFlowTelegramMetadata = (input: {
         plan.optionValues.set(card, freezeCanonicalTree(cardOptions.value))
       }
 
-      const cardButtons: object[] = []
-      const cardButtonsProperty = readOwnDataProperty(card, "buttons")
-      if (!cardButtonsProperty) {
-        return null
-      }
-      if (
-        cardButtonsProperty.present &&
-        cardButtonsProperty.value !== undefined &&
-        !visitArray(cardButtonsProperty.value, (button) => {
-          if (typeof button === "object" && button !== null) {
-            cardButtons.push(button)
-          }
-        })
-      ) {
-        return null
-      }
-      if (cardButtons.length !== envelopeCard.buttons.length) {
-        return null
-      }
       for (const [buttonIndex, button] of cardButtons.entries()) {
         const envelopeButton = envelopeCard.buttons[buttonIndex]
-        if (!envelopeButton || ownString(button, "id") !== envelopeButton.id) {
+        if (!envelopeButton) {
           return null
         }
         const appearance = inspectTelegramButtonAppearance(envelopeButton)

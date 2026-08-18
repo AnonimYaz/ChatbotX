@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, test, vi } from "vitest"
 import {
   getFlowStepTelegramMetadataEnvelope,
+  loadFlowVersionForExecution,
   MAX_FLOW_NODES_JSON_BYTES,
   MAX_TELEGRAM_METADATA_ENVELOPE_BYTES,
   parseFlowNodesText,
@@ -21,7 +22,10 @@ const makeButton = (
   ...(telegram === undefined ? {} : { telegram }),
 })
 
-const makeFlow = (steps: Record<string, unknown>[], quickReplies = []) => [
+const makeFlow = (
+  steps: Record<string, unknown>[],
+  quickReplies: Record<string, unknown>[] = [],
+) => [
   {
     id: "node-1",
     type: "sendMessage",
@@ -45,15 +49,46 @@ const makeFlow = (steps: Record<string, unknown>[], quickReplies = []) => [
   },
 ]
 
-const parseEnvelopeForStep = (
+const loadFlowVersion = async (raw: string) => {
+  const chain = {
+    from: vi.fn(),
+    limit: vi.fn().mockResolvedValue([
+      {
+        id: "flow-version-1",
+        flowId: "flow-1",
+        workspaceId: "workspace-1",
+        edges: [],
+        nodesText: raw,
+      },
+    ]),
+    where: vi.fn(),
+  }
+  chain.from.mockReturnValue(chain)
+  chain.where.mockReturnValue(chain)
+  const client = { select: vi.fn().mockReturnValue(chain) }
+
+  const loaded = await loadFlowVersionForExecution({
+    client: client as never,
+    flowId: "flow-1",
+    flowVersionId: "flow-version-1",
+    workspaceId: "workspace-1",
+  })
+  if (!loaded.flowVersion) {
+    throw new Error("expected a loaded flow version")
+  }
+  return loaded.flowVersion
+}
+
+const parseEnvelopeForStep = async (
   raw: string,
   stepIndex = 0,
-): Record<string, unknown> | undefined => {
-  const loaded = parseFlowNodesText(raw)
-  const node = loaded.nodes[0] as {
+): Promise<Record<string, unknown> | undefined> => {
+  const flowVersion = await loadFlowVersion(raw)
+  const node = flowVersion.nodes[0] as {
     data: { details: { steps: object[] } }
   }
-  const envelope = loaded.telegramMetadataByStep.get(
+  const envelope = getFlowStepTelegramMetadataEnvelope(
+    flowVersion,
     node.data.details.steps[stepIndex],
   )
   return envelope ? JSON.parse(envelope) : undefined
@@ -83,7 +118,7 @@ describe("flow-version JSONB text ingress", () => {
     )
   })
 
-  test("creates a raw complete-tree envelope for valid root, card, and button metadata", () => {
+  test("creates a raw complete-tree envelope for valid root, card, and button metadata", async () => {
     const step = {
       id: "carousel-1",
       stepType: "sendCarousel",
@@ -107,17 +142,18 @@ describe("flow-version JSONB text ingress", () => {
     }
     const quickReplies = [makeButton("quick-1", { style: "danger" })]
 
-    const loaded = parseFlowNodesText(
+    const flowVersion = await loadFlowVersion(
       JSON.stringify(makeFlow([step], quickReplies)),
     )
-    const parsedNode = loaded.nodes[0] as {
+    const parsedNode = flowVersion.nodes[0] as unknown as {
       futureNodeField: { retained: boolean }
       data: {
         futureDataField: string
         details: { steps: object[] }
       }
     }
-    const envelopeText = loaded.telegramMetadataByStep.get(
+    const envelopeText = getFlowStepTelegramMetadataEnvelope(
+      flowVersion,
       parsedNode.data.details.steps[0],
     )
 
@@ -127,10 +163,7 @@ describe("flow-version JSONB text ingress", () => {
     )
     expect(JSON.parse(envelopeText ?? "null")).toEqual({
       root: { id: "carousel-1", telegram: { protectContent: true } },
-      buttons: [
-        { id: "root-button", telegram: { style: "primary" } },
-        { id: "quick-1", telegram: { style: "danger" } },
-      ],
+      buttons: [{ id: "root-button", telegram: { style: "primary" } }],
       cards: [
         {
           id: "card-1",
@@ -151,7 +184,7 @@ describe("flow-version JSONB text ingress", () => {
     expect(parsedNode.data.futureDataField).toBe("compatible")
   })
 
-  test("makes only the invalid operation legacy when one nested child is invalid", () => {
+  test("makes only the invalid operation legacy when one nested child is invalid", async () => {
     const validStep = {
       id: "valid-1",
       stepType: "sendText",
@@ -172,22 +205,28 @@ describe("flow-version JSONB text ingress", () => {
         },
       ],
     }
-    const loaded = parseFlowNodesText(
+    const flowVersion = await loadFlowVersion(
       JSON.stringify(makeFlow([validStep, invalidStep])),
     )
-    const node = loaded.nodes[0] as {
+    const node = flowVersion.nodes[0] as {
       data: { details: { steps: object[] } }
     }
 
     expect(
-      loaded.telegramMetadataByStep.get(node.data.details.steps[0]),
+      getFlowStepTelegramMetadataEnvelope(
+        flowVersion,
+        node.data.details.steps[0],
+      ),
     ).toBeTypeOf("string")
     expect(
-      loaded.telegramMetadataByStep.get(node.data.details.steps[1]),
+      getFlowStepTelegramMetadataEnvelope(
+        flowVersion,
+        node.data.details.steps[1],
+      ),
     ).toBeUndefined()
   })
 
-  test("omits an operation envelope that exceeds the 64 KiB construction cap", () => {
+  test("omits an operation envelope that exceeds the 64 KiB construction cap", async () => {
     const step = {
       id: "large-1",
       stepType: "sendText",
@@ -197,7 +236,7 @@ describe("flow-version JSONB text ingress", () => {
     }
 
     expect(
-      parseEnvelopeForStep(JSON.stringify(makeFlow([step]))),
+      await parseEnvelopeForStep(JSON.stringify(makeFlow([step]))),
     ).toBeUndefined()
   })
 
@@ -209,7 +248,7 @@ describe("flow-version JSONB text ingress", () => {
     ).toBeUndefined()
   })
 
-  test("cannot carry hidden or symbol metadata across the JSON boundary", () => {
+  test("cannot carry hidden or symbol metadata across the JSON boundary", async () => {
     const step = {
       id: "text-1",
       stepType: "sendText",
@@ -226,9 +265,197 @@ describe("flow-version JSONB text ingress", () => {
       value: { telegram: { protectContent: "invalid" } },
     })
 
-    expect(parseEnvelopeForStep(JSON.stringify(makeFlow([step])))).toEqual({
+    expect(
+      await parseEnvelopeForStep(JSON.stringify(makeFlow([step]))),
+    ).toEqual({
       root: { id: "text-1", telegram: { protectContent: true } },
       buttons: [],
+      cards: [],
+    })
+  })
+
+  test("does not expose a mutable metadata map from the exported parser", () => {
+    const parsed = parseFlowNodesText(
+      JSON.stringify(
+        makeFlow([
+          {
+            id: "text-1",
+            stepType: "sendText",
+            text: "Hello",
+            buttons: [],
+            telegram: { protectContent: true },
+          },
+        ]),
+      ),
+    ) as unknown as Record<string, unknown>
+
+    expect(parsed.telegramMetadataByStep).toBeUndefined()
+  })
+
+  test("keeps loaded-flow provenance off every discoverable property", async () => {
+    const flowVersion = await loadFlowVersion(
+      JSON.stringify(
+        makeFlow([
+          {
+            id: "text-1",
+            stepType: "sendText",
+            text: "Hello",
+            buttons: [],
+            telegram: { protectContent: true },
+          },
+        ]),
+      ),
+    )
+
+    expect(Object.getOwnPropertySymbols(flowVersion)).toEqual([])
+  })
+
+  test("cannot forge provenance by copying every flow property", async () => {
+    const flowVersion = await loadFlowVersion(
+      JSON.stringify(
+        makeFlow([
+          {
+            id: "text-1",
+            stepType: "sendText",
+            text: "Hello",
+            buttons: [],
+            telegram: { protectContent: true },
+          },
+        ]),
+      ),
+    )
+    const step = (
+      flowVersion.nodes[0] as { data: { details: { steps: object[] } } }
+    ).data.details.steps[0]
+    const copiedFlow = Object.defineProperties(
+      {},
+      Object.getOwnPropertyDescriptors(flowVersion),
+    )
+
+    expect(
+      getFlowStepTelegramMetadataEnvelope(copiedFlow, step),
+    ).toBeUndefined()
+  })
+
+  test("cannot forge or erase provenance through casted set and delete", async () => {
+    const flowVersion = await loadFlowVersion(
+      JSON.stringify(
+        makeFlow([
+          {
+            id: "text-1",
+            stepType: "sendText",
+            text: "Hello",
+            buttons: [],
+            telegram: { protectContent: true },
+          },
+        ]),
+      ),
+    )
+    const step = (
+      flowVersion.nodes[0] as { data: { details: { steps: object[] } } }
+    ).data.details.steps[0]
+    const genuineEnvelope = getFlowStepTelegramMetadataEnvelope(
+      flowVersion,
+      step,
+    )
+    const arbitraryStep = {}
+
+    for (const symbol of Object.getOwnPropertySymbols(flowVersion)) {
+      const leaked = (flowVersion as Record<symbol, unknown>)[
+        symbol
+      ] as Partial<WeakMap<object, string>>
+      leaked.set?.(arbitraryStep, "forged")
+      leaked.delete?.(step)
+    }
+
+    expect(
+      getFlowStepTelegramMetadataEnvelope(flowVersion, arbitraryStep),
+    ).toBeUndefined()
+    expect(getFlowStepTelegramMetadataEnvelope(flowVersion, step)).toBe(
+      genuineEnvelope,
+    )
+  })
+
+  test("binds envelopes to the exact loaded flow and parsed step identities", async () => {
+    const raw = JSON.stringify(
+      makeFlow([
+        {
+          id: "text-1",
+          stepType: "sendText",
+          text: "Hello",
+          buttons: [],
+          telegram: { protectContent: true },
+        },
+      ]),
+    )
+    const firstFlow = await loadFlowVersion(raw)
+    const secondFlow = await loadFlowVersion(raw)
+    const firstStep = (
+      firstFlow.nodes[0] as { data: { details: { steps: object[] } } }
+    ).data.details.steps[0]
+    const secondStep = (
+      secondFlow.nodes[0] as { data: { details: { steps: object[] } } }
+    ).data.details.steps[0]
+
+    expect(
+      getFlowStepTelegramMetadataEnvelope(firstFlow, firstStep),
+    ).toBeTypeOf("string")
+    expect(
+      getFlowStepTelegramMetadataEnvelope(firstFlow, secondStep),
+    ).toBeUndefined()
+    expect(
+      getFlowStepTelegramMetadataEnvelope(secondFlow, firstStep),
+    ).toBeUndefined()
+    expect(getFlowStepTelegramMetadataEnvelope({}, firstStep)).toBeUndefined()
+  })
+
+  test("attaches node quick replies only to the same reverse Telegram carrier envelope", async () => {
+    const quickReplies = [makeButton("quick-1", { style: "danger" })]
+    const flowVersion = await loadFlowVersion(
+      JSON.stringify(
+        makeFlow(
+          [
+            {
+              id: "text-1",
+              stepType: "sendText",
+              text: "Earlier metadata remains valid",
+              buttons: [],
+              telegram: { protectContent: true },
+            },
+            {
+              id: "image-1",
+              stepType: "sendImage",
+              mode: "url",
+              url: "https://example.com/image.png",
+              buttons: [],
+              telegram: { disableNotification: true },
+            },
+          ],
+          quickReplies,
+        ),
+      ),
+    )
+    const steps = (
+      flowVersion.nodes[0] as { data: { details: { steps: object[] } } }
+    ).data.details.steps
+    const earlierEnvelope = JSON.parse(
+      getFlowStepTelegramMetadataEnvelope(flowVersion, steps[0]) ?? "null",
+    )
+    const reverseCarrierEnvelope = JSON.parse(
+      getFlowStepTelegramMetadataEnvelope(flowVersion, steps[1]) ?? "null",
+    )
+
+    expect(earlierEnvelope).toEqual({
+      root: { id: "text-1", telegram: { protectContent: true } },
+      buttons: [],
+      cards: [],
+    })
+    expect(reverseCarrierEnvelope).toEqual({
+      root: {
+        id: "image-1",
+        telegram: { disableNotification: true },
+      },
+      buttons: [{ id: "quick-1", telegram: { style: "danger" } }],
       cards: [],
     })
   })
