@@ -40,7 +40,7 @@
 - Modify: `packages/flow-config/src/steps/button.ts`
 - Modify: `packages/flow-config/src/steps/send-card.ts`
 - Modify: `packages/sdk/src/lib/shared/message.ts`
-- Test: `packages/flow-config/src/__tests__/telegram.test.ts`
+- Test: `packages/flow-config/__tests__/telegram.test.ts`
 
 **RED tests:**
 - Accept every Bot API entity type, including `custom_emoji` and `date_time`.
@@ -91,9 +91,11 @@ Commit: `feat(telegram): serialize visual and rich message content`
 - Test: `integrations/telegram/__tests__/bot-api.test.ts`
 
 **RED tests:**
-- Verify exact snake_case JSON for `sendMessage`, photo/video/document/audio, `sendRichMessage`, `sendRichMessageDraft`, and `getCustomEmojiStickers`.
+- Verify exact snake_case JSON for `sendMessage`, photo/video/document/audio/animation, `sendRichMessage`, `sendRichMessageDraft`, and `getCustomEmojiStickers`.
 - Verify Bot API errors retain safe descriptions and never include tokens.
 - Verify inline/reply button `icon_custom_emoji_id` and `style` are forwarded.
+
+Add the missing `sendAnimation` client so GIF flow steps use Telegram's animation caption, spoiler, and caption-placement fields instead of degrading to documents.
 
 Run:
 ```bash
@@ -111,11 +113,10 @@ Commit: `feat(telegram): support complete rich Bot API payloads`
 - Modify: `integrations/telegram/src/handlers/message/outgoing-message/index.ts`
 - Modify: `integrations/telegram/src/handlers/message/outgoing-message/send-text.ts`
 - Modify: `integrations/telegram/src/handlers/message/outgoing-message/send-attachment.ts`
-- Modify: `integrations/telegram/src/handlers/message/outgoing-message/send-gif.ts`
 - Modify: `integrations/telegram/src/handlers/message/outgoing-message/send-button.ts`
 - Modify: `integrations/telegram/src/handlers/message/outgoing-message/send-carousel.ts`
 - Modify: `integrations/telegram/src/handlers/message/outgoing-message/send-quick-reply.ts`
-- Modify: `apps/worker/src/chat/handlers/send-flow-step.ts` so canonical quick-reply/button objects preserve Telegram appearance metadata
+- Modify: `apps/worker/src/chat/handlers/send-flow-step.ts` so canonical quick-reply/button objects preserve Telegram appearance metadata and resolved Telegram step metadata is persisted in outgoing `contentAttributes` for inbox rendering
 - Test: `integrations/telegram/__tests__/rich-outgoing-message.test.ts`
 - Test: `integrations/telegram/__tests__/rich-flow-step.test.ts`
 
@@ -125,6 +126,7 @@ Commit: `feat(telegram): support complete rich Bot API payloads`
 - Link-preview controls, silent/protected sends, private-chat effects.
 - Rich HTML/Markdown/blocks and bounded draft sequence finalized under the same reply markup.
 - Caption formatting/entities, media spoiler, caption-above only where supported, first-attachment caption semantics, and remaining attachments.
+- GIF steps and GIF attachments use `sendAnimation` for equivalent caption/spoiler support.
 - Custom emoji/color on inline buttons and optional reply-keyboard output.
 - Flow variable substitutions inside markup and no stale offsets.
 - Graceful Bot API feature errors mapped through existing channel-error logic.
