@@ -1,11 +1,21 @@
 import type {
   TelegramCaptionOptions,
+  TelegramInputRichBlock,
   TelegramMessageEntity,
   TelegramRichDraftMessage,
   TelegramRichMessage,
   TelegramRichText,
   TelegramUser,
 } from "../src/telegram"
+
+export const forwardCompatibleStandaloneRichBlock: TelegramInputRichBlock = {
+  type: "paragraph",
+  text: { type: "future_rich_text", payload: ["kept", { nested: true }] },
+  provider_extension: {
+    arrays: [["remain", "generic"]],
+    enabled: true,
+  },
+}
 
 export const validTelegramRichText: readonly TelegramRichText[] = [
   "",

@@ -28,6 +28,7 @@ const RAW_JSON_MAX_STRING_CODE_POINTS = 1_000_000
 const MESSAGE_TEXT_MAX_UTF16_CODE_UNITS = 4096
 const MESSAGE_MAX_ENTITIES = 4096
 const URL_MAX_LENGTH = 2048
+const arrayIndexPropertyPattern = /^(?:0|[1-9][0-9]*)$/
 const realisticCustomEmojiId = "5368324170671202286"
 const rawTelegramUser = { id: 42, is_bot: false, first_name: "Alice" }
 const richTextCases = [
@@ -316,6 +317,26 @@ const nestedRichTextArray = (depth: number): unknown => {
   }
 
   return value
+}
+
+const throwAfterFirstIndexedRead = <Item>(items: Item[]): Item[] => {
+  const indexedReads = new Map<PropertyKey, number>()
+
+  return new Proxy(items, {
+    get: (target, property, receiver) => {
+      if (
+        typeof property === "string" &&
+        arrayIndexPropertyPattern.test(property)
+      ) {
+        const reads = (indexedReads.get(property) ?? 0) + 1
+        indexedReads.set(property, reads)
+        if (reads > 1) {
+          throw new Error(`index ${property} was read after initial inspection`)
+        }
+      }
+      return Reflect.get(target, property, receiver)
+    },
+  })
 }
 
 describe("Telegram RichText formatting primitives", () => {
@@ -2272,6 +2293,154 @@ describe("Telegram Rich Message limits and draft contracts", () => {
       expect(Object.getPrototypeOf((value as unknown[])[1])).toBe(
         Object.prototype,
       )
+    }
+  })
+
+  it.each([
+    ["final", telegramRichMessageSchema],
+    ["draft", telegramRichDraftMessageSchema],
+  ] as const)("uses one descriptor snapshot for %s RichText validation, accounting, and output", (_context, schema) => {
+    let ordinaryReads = 0
+    let textDescriptorReads = 0
+    const sourceText = new Proxy(
+      { type: "bold", text: "captured" },
+      {
+        get: () => {
+          ordinaryReads += 1
+          throw new Error("ordinary RichText reads are poisoned")
+        },
+        getOwnPropertyDescriptor: (target, property) => {
+          const descriptor = Reflect.getOwnPropertyDescriptor(target, property)
+          if (property !== "text" || !descriptor || !("value" in descriptor)) {
+            return descriptor
+          }
+
+          textDescriptorReads += 1
+          return {
+            ...descriptor,
+            value:
+              textDescriptorReads === 1 ? "captured" : "changed after capture",
+          }
+        },
+      },
+    )
+
+    const result = schema.safeParse({
+      blocks: [{ type: "paragraph", text: sourceText }],
+    })
+
+    expect(result.success).toBe(true)
+    if (!result.success) {
+      throw new Error("Expected descriptor-backed RichText to parse")
+    }
+    expect(result.data).toEqual({
+      blocks: [{ type: "paragraph", text: { type: "bold", text: "captured" } }],
+    })
+    expect(textDescriptorReads).toBe(1)
+    expect(ordinaryReads).toBe(0)
+  })
+
+  it.each([
+    ["final", telegramRichMessageSchema],
+    ["draft", telegramRichDraftMessageSchema],
+  ] as const)("captures nested %s block, list, table, and caption containers once", (_context, schema) => {
+    const nestedBlocks = throwAfterFirstIndexedRead([
+      { type: "paragraph", text: "nested" },
+    ])
+    const listItems = throwAfterFirstIndexedRead([
+      {
+        blocks: throwAfterFirstIndexedRead([
+          { type: "paragraph", text: "listed" },
+        ]),
+      },
+    ])
+    const tableRows = throwAfterFirstIndexedRead([
+      throwAfterFirstIndexedRead([{ text: "cell" }]),
+    ])
+    let captionTextReads = 0
+    const caption = new Proxy(
+      { text: "caption", credit: "credit" },
+      {
+        get: (target, property, receiver) => {
+          if (property === "text") {
+            captionTextReads += 1
+            if (captionTextReads > 1) {
+              throw new Error("caption text was read after initial inspection")
+            }
+          }
+          return Reflect.get(target, property, receiver)
+        },
+      },
+    )
+    const source = {
+      blocks: [
+        { type: "details", summary: "summary", blocks: nestedBlocks },
+        { type: "list", items: listItems },
+        { type: "table", caption: "table", cells: tableRows },
+        { type: "photo", caption },
+      ],
+    }
+
+    let result: ReturnType<typeof schema.safeParse> | undefined
+    expect(() => {
+      result = schema.safeParse(source)
+    }).not.toThrow()
+    expect(result?.success).toBe(true)
+    if (!result?.success) {
+      throw new Error("Expected nested descriptor snapshots to parse")
+    }
+    expect(result.data).toEqual({
+      blocks: [
+        {
+          type: "details",
+          summary: "summary",
+          blocks: [{ type: "paragraph", text: "nested" }],
+        },
+        {
+          type: "list",
+          items: [{ blocks: [{ type: "paragraph", text: "listed" }] }],
+        },
+        { type: "table", caption: "table", cells: [[{ text: "cell" }]] },
+        { type: "photo", caption: { text: "caption", credit: "credit" } },
+      ],
+    })
+    expect(result.data.blocks).not.toBe(source.blocks)
+  })
+
+  it("fails closed with normalized issues when nested snapshot traps throw", () => {
+    const trappedMetadata = new Proxy(
+      { provider: "telegram" },
+      {
+        ownKeys: () => {
+          throw new Error("nested ownKeys trap failed")
+        },
+      },
+    )
+
+    for (const schema of [
+      telegramRichMessageSchema,
+      telegramRichDraftMessageSchema,
+    ]) {
+      let result: ReturnType<typeof schema.safeParse> | undefined
+      expect(() => {
+        result = schema.safeParse({
+          blocks: [
+            { type: "paragraph", text: "safe", metadata: trappedMetadata },
+          ],
+        })
+      }).not.toThrow()
+      expect(result?.success).toBe(false)
+      if (result && !result.success) {
+        expect(result.error.issues).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              code: "custom",
+              message:
+                "Rich Message extension fields must contain only JSON-compatible values",
+            }),
+          ]),
+        )
+      }
     }
   })
 

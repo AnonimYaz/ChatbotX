@@ -648,11 +648,20 @@ type TelegramJsonViolation = {
   path: TelegramJsonPath
 }
 
-type TelegramJsonInspectionEntry = {
+type TelegramJsonCanonicalDestination =
+  | { array: TelegramJsonValue[]; index: number }
+  | { key: string; object: Record<string, TelegramJsonValue> }
+
+type TelegramJsonCanonicalizationEntry = {
   depth: number
+  destination?: TelegramJsonCanonicalDestination
   path: TelegramJsonPath
   value: unknown
 }
+
+type TelegramJsonCanonicalizationResult =
+  | { value: TelegramJsonValue }
+  | { violation: TelegramJsonViolation }
 
 const TELEGRAM_JSON_MAX_DEPTH = 64
 const TELEGRAM_JSON_MAX_NODES = 50_000
@@ -1194,216 +1203,279 @@ export const telegramRichTextSchema: z.ZodType<TelegramRichText> = z
     return result.value
   })
 
-const findTelegramJsonViolation = (
+const canonicalizeTelegramJson = (
   root: unknown,
-): TelegramJsonViolation | undefined => {
+): TelegramJsonCanonicalizationResult => {
+  let canonicalRoot: TelegramJsonValue | undefined
   let nodeCount = 0
   let propertyCount = 0
   let stringCodePoints = 0
   const seenObjects = new WeakSet<object>()
-  const entries: TelegramJsonInspectionEntry[] = [
+  const entries: TelegramJsonCanonicalizationEntry[] = [
     { depth: 0, path: [], value: root },
   ]
 
-  while (entries.length > 0) {
-    const entry = entries.pop()
-    if (!entry) {
-      break
+  const assignCanonicalValue = (
+    entry: TelegramJsonCanonicalizationEntry,
+    value: TelegramJsonValue,
+  ): void => {
+    const { destination } = entry
+    if (!destination) {
+      canonicalRoot = value
+      return
     }
+    if ("array" in destination) {
+      destination.array[destination.index] = value
+      return
+    }
+    destination.object[destination.key] = value
+  }
 
-    const { depth, path, value } = entry
-
-    if (depth > TELEGRAM_JSON_MAX_DEPTH) {
-      return {
-        message: `Rich Message JSON supports at most ${TELEGRAM_JSON_MAX_DEPTH} levels of nesting`,
-        path,
+  try {
+    while (entries.length > 0) {
+      const entry = entries.pop()
+      if (!entry) {
+        break
       }
-    }
 
-    if (value === null || typeof value === "boolean") {
-      continue
-    }
-
-    if (typeof value === "string") {
-      stringCodePoints = addUnicodeCodePointsUpToLimit(
-        value,
-        stringCodePoints,
-        TELEGRAM_JSON_MAX_STRING_CODE_POINTS,
-      )
-      if (stringCodePoints > TELEGRAM_JSON_MAX_STRING_CODE_POINTS) {
+      const { depth, path, value } = entry
+      if (depth > TELEGRAM_JSON_MAX_DEPTH) {
         return {
-          message: `Rich Message JSON strings support at most ${TELEGRAM_JSON_MAX_STRING_CODE_POINTS} cumulative Unicode code points`,
-          path,
-        }
-      }
-      continue
-    }
-
-    if (typeof value === "number") {
-      if (!Number.isFinite(value)) {
-        return { message: jsonCompatibilityMessage, path }
-      }
-      continue
-    }
-
-    if (typeof value !== "object") {
-      return { message: jsonCompatibilityMessage, path }
-    }
-
-    nodeCount += 1
-    if (nodeCount > TELEGRAM_JSON_MAX_NODES) {
-      return {
-        message: `Rich Message JSON supports at most ${TELEGRAM_JSON_MAX_NODES} object or array nodes`,
-        path,
-      }
-    }
-
-    if (seenObjects.has(value)) {
-      return {
-        message: "Rich Message extension fields cannot contain circular values",
-        path,
-      }
-    }
-
-    seenObjects.add(value)
-
-    if (Array.isArray(value)) {
-      if (Object.getPrototypeOf(value) !== Array.prototype) {
-        return {
-          message:
-            'Property key "__proto__" is not allowed in Rich Message JSON',
-          path: [...path, "__proto__"],
+          violation: {
+            message: `Rich Message JSON supports at most ${TELEGRAM_JSON_MAX_DEPTH} levels of nesting`,
+            path,
+          },
         }
       }
 
-      propertyCount += value.length
-      if (propertyCount > TELEGRAM_JSON_MAX_PROPERTIES) {
-        return {
-          message: `Rich Message JSON supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} properties and array elements`,
-          path,
-        }
+      if (value === null || typeof value === "boolean") {
+        assignCanonicalValue(entry, value)
+        continue
       }
 
-      if (Object.getOwnPropertySymbols(value).length > 0) {
-        return { message: jsonCompatibilityMessage, path }
-      }
-
-      const extraKeys = Object.getOwnPropertyNames(value).filter((key) => {
-        if (key === "length") {
-          return false
-        }
-        const index = Number(key)
-        return !(
-          Number.isInteger(index) &&
-          index >= 0 &&
-          index < value.length &&
-          String(index) === key
+      if (typeof value === "string") {
+        stringCodePoints = addUnicodeCodePointsUpToLimit(
+          value,
+          stringCodePoints,
+          TELEGRAM_JSON_MAX_STRING_CODE_POINTS,
         )
-      })
+        if (stringCodePoints > TELEGRAM_JSON_MAX_STRING_CODE_POINTS) {
+          return {
+            violation: {
+              message: `Rich Message JSON strings support at most ${TELEGRAM_JSON_MAX_STRING_CODE_POINTS} cumulative Unicode code points`,
+              path,
+            },
+          }
+        }
+        assignCanonicalValue(entry, value)
+        continue
+      }
 
-      if (extraKeys.length > 0) {
-        const key = extraKeys.sort()[0]
-        propertyCount += extraKeys.length
+      if (typeof value === "number") {
+        if (!Number.isFinite(value)) {
+          return { violation: { message: jsonCompatibilityMessage, path } }
+        }
+        assignCanonicalValue(entry, value)
+        continue
+      }
+
+      if (typeof value !== "object") {
+        return { violation: { message: jsonCompatibilityMessage, path } }
+      }
+
+      nodeCount += 1
+      if (nodeCount > TELEGRAM_JSON_MAX_NODES) {
+        return {
+          violation: {
+            message: `Rich Message JSON supports at most ${TELEGRAM_JSON_MAX_NODES} object or array nodes`,
+            path,
+          },
+        }
+      }
+      if (seenObjects.has(value)) {
+        return {
+          violation: {
+            message:
+              "Rich Message extension fields cannot contain circular values",
+            path,
+          },
+        }
+      }
+      seenObjects.add(value)
+
+      if (Array.isArray(value)) {
+        if (Object.getPrototypeOf(value) !== Array.prototype) {
+          return {
+            violation: {
+              message:
+                'Property key "__proto__" is not allowed in Rich Message JSON',
+              path: [...path, "__proto__"],
+            },
+          }
+        }
+
+        const ownKeys = Reflect.ownKeys(value)
+        const lengthDescriptor = Object.getOwnPropertyDescriptor(
+          value,
+          "length",
+        )
+        if (
+          !(lengthDescriptor && "value" in lengthDescriptor) ||
+          typeof lengthDescriptor.value !== "number" ||
+          !Number.isSafeInteger(lengthDescriptor.value) ||
+          lengthDescriptor.value < 0
+        ) {
+          return { violation: { message: jsonCompatibilityMessage, path } }
+        }
+        const length = lengthDescriptor.value
+        if (length > TELEGRAM_JSON_MAX_PROPERTIES) {
+          return {
+            violation: {
+              message: `Rich Message JSON supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} properties and array elements`,
+              path,
+            },
+          }
+        }
+        const expectedKeys = new Set<PropertyKey>(["length"])
+        for (let index = 0; index < length; index += 1) {
+          expectedKeys.add(String(index))
+        }
+        for (const key of ownKeys) {
+          if (!expectedKeys.delete(key)) {
+            const keyPath = typeof key === "string" ? [...path, key] : path
+            return {
+              violation: {
+                message:
+                  typeof key === "string" && dangerousTelegramJsonKeys.has(key)
+                    ? `Property key "${key}" is not allowed in Rich Message JSON`
+                    : jsonCompatibilityMessage,
+                path: keyPath,
+              },
+            }
+          }
+        }
+        if (expectedKeys.size > 0) {
+          return { violation: { message: jsonCompatibilityMessage, path } }
+        }
+
+        propertyCount += length
         if (propertyCount > TELEGRAM_JSON_MAX_PROPERTIES) {
           return {
-            message: `Rich Message JSON supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} properties and array elements`,
-            path: key ? [...path, key] : path,
+            violation: {
+              message: `Rich Message JSON supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} properties and array elements`,
+              path,
+            },
           }
         }
-        if (key && dangerousTelegramJsonKeys.has(key)) {
-          return {
-            message: `Property key "${key}" is not allowed in Rich Message JSON`,
-            path: [...path, key],
+
+        const canonicalArray = new Array<TelegramJsonValue>(length)
+        assignCanonicalValue(entry, canonicalArray)
+        for (let index = length - 1; index >= 0; index -= 1) {
+          const descriptor = Object.getOwnPropertyDescriptor(
+            value,
+            String(index),
+          )
+          if (!(descriptor && "value" in descriptor)) {
+            return {
+              violation: {
+                message: jsonCompatibilityMessage,
+                path: [...path, index],
+              },
+            }
           }
+          entries.push({
+            depth: depth + 1,
+            destination: { array: canonicalArray, index },
+            path: [...path, index],
+            value: descriptor.value,
+          })
         }
+        continue
+      }
+
+      const prototype = Object.getPrototypeOf(value)
+      if (prototype !== Object.prototype && prototype !== null) {
         return {
-          message: jsonCompatibilityMessage,
-          path: key ? [...path, key] : path,
+          violation: {
+            message:
+              'Property key "__proto__" is not allowed in Rich Message JSON',
+            path: [...path, "__proto__"],
+          },
         }
       }
 
-      for (let index = value.length - 1; index >= 0; index -= 1) {
-        const descriptor = Object.getOwnPropertyDescriptor(value, String(index))
-        if (!(descriptor && "value" in descriptor)) {
+      const ownKeys = Reflect.ownKeys(value)
+      if (ownKeys.some((key) => typeof key === "symbol")) {
+        return { violation: { message: jsonCompatibilityMessage, path } }
+      }
+      const keys = (ownKeys as string[]).sort()
+      propertyCount += keys.length
+      if (propertyCount > TELEGRAM_JSON_MAX_PROPERTIES) {
+        return {
+          violation: {
+            message: `Rich Message JSON supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} properties and array elements`,
+            path,
+          },
+        }
+      }
+
+      const canonicalObject: Record<string, TelegramJsonValue> = {}
+      assignCanonicalValue(entry, canonicalObject)
+      for (let index = keys.length - 1; index >= 0; index -= 1) {
+        const key = keys[index]
+        if (!key) {
+          continue
+        }
+        if (dangerousTelegramJsonKeys.has(key)) {
           return {
-            message: jsonCompatibilityMessage,
-            path: [...path, index],
+            violation: {
+              message: `Property key "${key}" is not allowed in Rich Message JSON`,
+              path: [...path, key],
+            },
+          }
+        }
+        const descriptor = Object.getOwnPropertyDescriptor(value, key)
+        if (!(descriptor?.enumerable && "value" in descriptor)) {
+          return {
+            violation: {
+              message: jsonCompatibilityMessage,
+              path: [...path, key],
+            },
           }
         }
         entries.push({
           depth: depth + 1,
-          path: [...path, index],
+          destination: { key, object: canonicalObject },
+          path: [...path, key],
           value: descriptor.value,
         })
       }
-      continue
     }
-
-    const prototype = Object.getPrototypeOf(value)
-    if (prototype !== Object.prototype && prototype !== null) {
-      return {
-        message: 'Property key "__proto__" is not allowed in Rich Message JSON',
-        path: [...path, "__proto__"],
-      }
-    }
-
-    if (Object.getOwnPropertySymbols(value).length > 0) {
-      return { message: jsonCompatibilityMessage, path }
-    }
-
-    const keys = Object.getOwnPropertyNames(value).sort()
-    propertyCount += keys.length
-    if (propertyCount > TELEGRAM_JSON_MAX_PROPERTIES) {
-      return {
-        message: `Rich Message JSON supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} properties and array elements`,
-        path,
-      }
-    }
-    for (let index = keys.length - 1; index >= 0; index -= 1) {
-      const key = keys[index]
-      if (!key) {
-        continue
-      }
-      if (dangerousTelegramJsonKeys.has(key)) {
-        return {
-          message: `Property key "${key}" is not allowed in Rich Message JSON`,
-          path: [...path, key],
-        }
-      }
-
-      const descriptor = Object.getOwnPropertyDescriptor(value, key)
-      if (!(descriptor?.enumerable && "value" in descriptor)) {
-        return {
-          message: jsonCompatibilityMessage,
-          path: [...path, key],
-        }
-      }
-      entries.push({
-        depth: depth + 1,
-        path: [...path, key],
-        value: descriptor.value,
-      })
+  } catch {
+    return {
+      violation: { message: jsonCompatibilityMessage, path: [] },
     }
   }
 
-  return
+  return canonicalRoot === undefined
+    ? { violation: { message: jsonCompatibilityMessage, path: [] } }
+    : { value: canonicalRoot }
 }
 
-const telegramSafeJsonGuardSchema = z.unknown().superRefine((value, ctx) => {
-  let violation: TelegramJsonViolation | undefined
-  try {
-    violation = findTelegramJsonViolation(value)
-  } catch {
-    violation = { message: jsonCompatibilityMessage, path: [] }
-  }
-  if (violation) {
-    ctx.addIssue({
-      code: "custom",
-      message: violation.message,
-      path: violation.path,
-    })
-  }
-})
+const telegramSafeJsonGuardSchema: z.ZodType<unknown> = z
+  .unknown()
+  .transform((value, ctx) => {
+    const result = canonicalizeTelegramJson(value)
+    if ("violation" in result) {
+      ctx.addIssue({
+        code: "custom",
+        message: result.violation.message,
+        path: result.violation.path,
+      })
+      return z.NEVER
+    }
+    return result.value
+  })
 
 const telegramJsonValueSchema = z
   .unknown()
@@ -1503,12 +1575,6 @@ const telegramRichBlockCaptionTypes = new Set<TelegramRichBlockType>([
   "voice_note",
 ])
 
-const telegramRichTextBlockPropertyNames = [
-  "text",
-  "summary",
-  "credit",
-] as const
-
 const countUnicodeCodePointsUpToRichTextLimit = (value: string): number =>
   addUnicodeCodePointsUpToLimit(
     value,
@@ -1523,15 +1589,30 @@ const isTelegramJsonObject = (
 
 const appendTelegramRichTextEntry = (
   entries: TelegramRichTextInspectionEntry[],
+  violations: TelegramRichMessageViolation[],
   baseBlockDepth: number,
   path: TelegramJsonPath,
-  value: unknown,
+  object: { [key: string]: unknown },
+  key: string,
 ): void => {
+  const value = object[key]
   if (value === undefined) {
     return
   }
 
-  entries.push({ baseBlockDepth, path, value })
+  const result = telegramRichTextSchema.safeParse(value)
+  if (!result.success) {
+    for (const issue of result.error.issues) {
+      violations.push({
+        message: issue.message,
+        path: [...path, ...(issue.path as TelegramJsonPath)],
+      })
+    }
+    return
+  }
+
+  object[key] = result.data
+  entries.push({ baseBlockDepth, path, value: result.data })
 }
 
 const inspectTelegramRichBlocks = (
@@ -1574,6 +1655,7 @@ const inspectTelegramRichBlocks = (
     }
 
     const block = parsedBlock.data
+    const sourceBlock = entry.value as { [key: string]: unknown }
     blockCount += 1
     if (blockCount > TELEGRAM_RICH_MESSAGE_MAX_BLOCKS) {
       break
@@ -1591,9 +1673,11 @@ const inspectTelegramRichBlocks = (
     for (const key of ["text", "summary", "credit"] as const) {
       appendTelegramRichTextEntry(
         richTextEntries,
+        violations,
         entry.blockDepth,
         [...entry.path, key],
-        block[key],
+        sourceBlock,
+        key,
       )
     }
 
@@ -1662,9 +1746,11 @@ const inspectTelegramRichBlocks = (
 
       appendTelegramRichTextEntry(
         richTextEntries,
+        violations,
         entry.blockDepth,
         [...entry.path, "caption"],
-        block.caption,
+        sourceBlock,
+        "caption",
       )
 
       for (let rowIndex = 0; rowIndex < block.cells.length; rowIndex += 1) {
@@ -1688,9 +1774,11 @@ const inspectTelegramRichBlocks = (
           }
           appendTelegramRichTextEntry(
             richTextEntries,
+            violations,
             entry.blockDepth,
             [...entry.path, "cells", rowIndex, cellIndex, "text"],
-            cell.text,
+            cell,
+            "text",
           )
         }
       }
@@ -1703,9 +1791,11 @@ const inspectTelegramRichBlocks = (
       for (const key of ["text", "credit"] as const) {
         appendTelegramRichTextEntry(
           richTextEntries,
+          violations,
           entry.blockDepth,
           [...entry.path, "caption", key],
-          block.caption[key],
+          block.caption,
+          key,
         )
       }
     }
@@ -1927,180 +2017,6 @@ const telegramRichMessageBaseSchema = z.union([
   }),
 ])
 
-type TelegramCanonicalBlock = Record<string, unknown> & {
-  type: TelegramRichBlockType
-}
-
-type TelegramBlockReconstructionEntry = {
-  destination: TelegramCanonicalBlock[]
-  index: number
-  source: TelegramCanonicalBlock
-}
-
-const canonicalizeEstablishedRichText = (
-  value: unknown,
-): TelegramRichText | undefined => {
-  const result = telegramRichTextSchema.safeParse(value)
-  return result.success ? result.data : undefined
-}
-
-const reconstructTelegramRichBlocks = (
-  sourceBlocks: readonly TelegramCanonicalBlock[],
-): TelegramCanonicalBlock[] | undefined => {
-  const canonicalBlocks = new Array<TelegramCanonicalBlock>(sourceBlocks.length)
-  const entries: TelegramBlockReconstructionEntry[] = sourceBlocks.map(
-    (source, index) => ({ destination: canonicalBlocks, index, source }),
-  )
-  let reconstructedBlockCount = 0
-
-  while (entries.length > 0) {
-    const entry = entries.pop()
-    if (!entry) {
-      break
-    }
-
-    reconstructedBlockCount += 1
-    if (reconstructedBlockCount > TELEGRAM_RICH_MESSAGE_MAX_BLOCKS) {
-      return
-    }
-
-    const block: TelegramCanonicalBlock = { ...entry.source }
-    entry.destination[entry.index] = block
-
-    for (const key of telegramRichTextBlockPropertyNames) {
-      if (entry.source[key] !== undefined) {
-        const canonical = canonicalizeEstablishedRichText(entry.source[key])
-        if (canonical === undefined) {
-          return
-        }
-        block[key] = canonical
-      }
-    }
-
-    if (
-      telegramNestedRichBlockTypes.has(entry.source.type) &&
-      Array.isArray(entry.source.blocks)
-    ) {
-      const nestedSources = entry.source.blocks as TelegramCanonicalBlock[]
-      const nestedBlocks = new Array<TelegramCanonicalBlock>(
-        nestedSources.length,
-      )
-      block.blocks = nestedBlocks
-      for (let index = nestedSources.length - 1; index >= 0; index -= 1) {
-        const source = nestedSources[index]
-        if (source) {
-          entries.push({ destination: nestedBlocks, index, source })
-        }
-      }
-    }
-
-    if (entry.source.type === "list" && Array.isArray(entry.source.items)) {
-      block.items = entry.source.items.map((sourceItem) => {
-        if (!isTelegramJsonObject(sourceItem)) {
-          return sourceItem
-        }
-
-        const item = { ...sourceItem }
-        if (!Array.isArray(sourceItem.blocks)) {
-          return item
-        }
-
-        const nestedSources = sourceItem.blocks as TelegramCanonicalBlock[]
-        const nestedBlocks = new Array<TelegramCanonicalBlock>(
-          nestedSources.length,
-        )
-        item.blocks = nestedBlocks
-        for (let index = nestedSources.length - 1; index >= 0; index -= 1) {
-          const source = nestedSources[index]
-          if (source) {
-            entries.push({ destination: nestedBlocks, index, source })
-          }
-        }
-        return item
-      })
-    }
-
-    if (entry.source.type === "table" && Array.isArray(entry.source.cells)) {
-      if (entry.source.caption !== undefined) {
-        const canonicalCaption = canonicalizeEstablishedRichText(
-          entry.source.caption,
-        )
-        if (canonicalCaption === undefined) {
-          return
-        }
-        block.caption = canonicalCaption
-      }
-      const canonicalRows: unknown[] = []
-      for (const sourceRow of entry.source.cells) {
-        if (!Array.isArray(sourceRow)) {
-          canonicalRows.push(sourceRow)
-          continue
-        }
-
-        const canonicalRow: unknown[] = []
-        for (const sourceCell of sourceRow) {
-          if (!isTelegramJsonObject(sourceCell)) {
-            canonicalRow.push(sourceCell)
-            continue
-          }
-          const cell = { ...sourceCell }
-          if (sourceCell.text !== undefined) {
-            const canonicalText = canonicalizeEstablishedRichText(
-              sourceCell.text,
-            )
-            if (canonicalText === undefined) {
-              return
-            }
-            cell.text = canonicalText
-          }
-          canonicalRow.push(cell)
-        }
-        canonicalRows.push(canonicalRow)
-      }
-      block.cells = canonicalRows
-    }
-
-    if (
-      telegramRichBlockCaptionTypes.has(entry.source.type) &&
-      isTelegramJsonObject(entry.source.caption)
-    ) {
-      const sourceCaption = entry.source.caption
-      const caption = { ...sourceCaption }
-      for (const key of ["text", "credit"] as const) {
-        if (sourceCaption[key] !== undefined) {
-          const canonical = canonicalizeEstablishedRichText(sourceCaption[key])
-          if (canonical === undefined) {
-            return
-          }
-          caption[key] = canonical
-        }
-      }
-      block.caption = caption
-    }
-  }
-
-  return canonicalBlocks
-}
-
-const detachTelegramRichMessageBlocks = <
-  Message extends TelegramRichMessageContract,
->(
-  message: Message,
-): Message | undefined => {
-  if (!message.blocks) {
-    return message
-  }
-
-  const blocks = reconstructTelegramRichBlocks(
-    message.blocks as TelegramCanonicalBlock[],
-  )
-  if (!blocks) {
-    return
-  }
-
-  return { ...message, blocks } as Message
-}
-
 const createTelegramRichMessageSchema = ({
   allowAttachMedia,
   allowThinking,
@@ -2109,127 +2025,99 @@ const createTelegramRichMessageSchema = ({
   allowThinking: boolean
 }) =>
   telegramSafeJsonGuardSchema.pipe(
-    telegramRichMessageBaseSchema
-      .superRefine((message, ctx) => {
-        const representations = [
-          message.html,
-          message.markdown,
-          message.blocks,
-        ].filter((value) => value !== undefined)
+    telegramRichMessageBaseSchema.superRefine((message, ctx) => {
+      const representations = [
+        message.html,
+        message.markdown,
+        message.blocks,
+      ].filter((value) => value !== undefined)
 
-        if (representations.length !== 1) {
+      if (representations.length !== 1) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Exactly one rich-message representation is required",
+        })
+      }
+
+      const directText = message.html ?? message.markdown
+      if (
+        directText !== undefined &&
+        countUnicodeCodePointsUpToRichTextLimit(directText) >
+          TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS
+      ) {
+        ctx.addIssue({
+          code: "custom",
+          message: `Rich Message text supports at most ${TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS} Unicode code points`,
+          path: [message.html === undefined ? "markdown" : "html"],
+        })
+      }
+
+      const attachEntries: TelegramAttachInspectionEntry[] = []
+      if (message.blocks) {
+        attachEntries.push({ path: ["blocks"], value: message.blocks })
+
+        const blockInspection = inspectTelegramRichBlocks(message.blocks)
+        for (const violation of blockInspection.violations) {
           ctx.addIssue({
             code: "custom",
-            message: "Exactly one rich-message representation is required",
+            message: violation.message,
+            path: violation.path,
+          })
+        }
+        if (blockInspection.blockCount > TELEGRAM_RICH_MESSAGE_MAX_BLOCKS) {
+          ctx.addIssue({
+            code: "custom",
+            message: `Rich Messages support at most ${TELEGRAM_RICH_MESSAGE_MAX_BLOCKS} recursive blocks`,
+            path: ["blocks"],
+          })
+        }
+        if (!allowThinking && blockInspection.hasThinkingPath) {
+          ctx.addIssue({
+            code: "custom",
+            message: "Thinking blocks are allowed only in Rich Message drafts",
+            path: blockInspection.hasThinkingPath,
           })
         }
 
-        const directText = message.html ?? message.markdown
-        if (
-          directText !== undefined &&
-          countUnicodeCodePointsUpToRichTextLimit(directText) >
-            TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS
-        ) {
+        const richTextInspection = inspectTelegramRichText(
+          blockInspection.richTextEntries,
+          blockInspection.textCodePoints,
+        )
+        const textCodePoints = richTextInspection.textCodePoints
+        if (textCodePoints > TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS) {
           ctx.addIssue({
             code: "custom",
             message: `Rich Message text supports at most ${TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS} Unicode code points`,
-            path: [message.html === undefined ? "markdown" : "html"],
-          })
-        }
-
-        const attachEntries: TelegramAttachInspectionEntry[] = []
-        if (message.blocks) {
-          attachEntries.push({ path: ["blocks"], value: message.blocks })
-
-          const blockInspection = inspectTelegramRichBlocks(message.blocks)
-          for (const violation of blockInspection.violations) {
-            ctx.addIssue({
-              code: "custom",
-              message: violation.message,
-              path: violation.path,
-            })
-          }
-          if (blockInspection.blockCount > TELEGRAM_RICH_MESSAGE_MAX_BLOCKS) {
-            ctx.addIssue({
-              code: "custom",
-              message: `Rich Messages support at most ${TELEGRAM_RICH_MESSAGE_MAX_BLOCKS} recursive blocks`,
-              path: ["blocks"],
-            })
-          }
-          if (!allowThinking && blockInspection.hasThinkingPath) {
-            ctx.addIssue({
-              code: "custom",
-              message:
-                "Thinking blocks are allowed only in Rich Message drafts",
-              path: blockInspection.hasThinkingPath,
-            })
-          }
-
-          for (const entry of blockInspection.richTextEntries) {
-            const result = telegramRichTextSchema.safeParse(entry.value)
-            if (!result.success) {
-              for (const issue of result.error.issues) {
-                ctx.addIssue({
-                  code: "custom",
-                  message: issue.message,
-                  path: [...entry.path, ...issue.path],
-                })
-              }
-            }
-          }
-
-          const richTextInspection = inspectTelegramRichText(
-            blockInspection.richTextEntries,
-            blockInspection.textCodePoints,
-          )
-          const textCodePoints = richTextInspection.textCodePoints
-          if (textCodePoints > TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS) {
-            ctx.addIssue({
-              code: "custom",
-              message: `Rich Message text supports at most ${TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS} Unicode code points`,
-              path: ["blocks"],
-            })
-          }
-
-          const maxDepth = Math.max(
-            blockInspection.maxDepth,
-            richTextInspection.maxDepth,
-          )
-          if (maxDepth > TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH) {
-            ctx.addIssue({
-              code: "custom",
-              message: `Rich Messages support at most ${TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH} levels of nesting`,
-              path: ["blocks"],
-            })
-          }
-        }
-
-        if (message.media) {
-          attachEntries.push({ path: ["media"], value: message.media })
-        }
-
-        const attachMediaPath = findTelegramAttachMediaPath(attachEntries)
-        if (!allowAttachMedia && attachMediaPath) {
-          ctx.addIssue({
-            code: "custom",
-            message:
-              "Rich Message drafts cannot use attach:// media references",
-            path: attachMediaPath,
-          })
-        }
-      })
-      .transform((message, ctx) => {
-        const detached = detachTelegramRichMessageBlocks(message)
-        if (!detached) {
-          ctx.addIssue({
-            code: "custom",
-            message: richTextStructureMessage,
             path: ["blocks"],
           })
-          return z.NEVER
         }
-        return detached
-      }),
+
+        const maxDepth = Math.max(
+          blockInspection.maxDepth,
+          richTextInspection.maxDepth,
+        )
+        if (maxDepth > TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH) {
+          ctx.addIssue({
+            code: "custom",
+            message: `Rich Messages support at most ${TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH} levels of nesting`,
+            path: ["blocks"],
+          })
+        }
+      }
+
+      if (message.media) {
+        attachEntries.push({ path: ["media"], value: message.media })
+      }
+
+      const attachMediaPath = findTelegramAttachMediaPath(attachEntries)
+      if (!allowAttachMedia && attachMediaPath) {
+        ctx.addIssue({
+          code: "custom",
+          message: "Rich Message drafts cannot use attach:// media references",
+          path: attachMediaPath,
+        })
+      }
+    }),
   )
 
 export const telegramRichMessageSchema = createTelegramRichMessageSchema({
