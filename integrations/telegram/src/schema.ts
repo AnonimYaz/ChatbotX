@@ -1,8 +1,13 @@
+import { types as nodeUtilTypes } from "node:util"
 import {
   telegramMessageEntitySchema as canonicalTelegramMessageEntitySchema,
   telegramRichMessageSchema as canonicalTelegramRichMessageSchema,
   TELEGRAM_CAPTION_MAX_ENTITIES,
+  TELEGRAM_CAPTION_MAX_TEXT_UTF16_CODE_UNITS,
   TELEGRAM_MESSAGE_MAX_ENTITIES,
+  TELEGRAM_MESSAGE_MAX_TEXT_UTF16_CODE_UNITS,
+  TELEGRAM_RICH_MESSAGE_MAX_BLOCKS,
+  TELEGRAM_RICH_MESSAGE_MAX_MEDIA,
   type TelegramInputRichBlock,
   type TelegramInputRichMessageMedia,
   type TelegramMessageEntityType,
@@ -32,6 +37,241 @@ export type TelegramActions = {
     botToken: string
     webhookUrl: string
   }) => Promise<void>
+}
+
+const MAX_TELEGRAM_UPDATE_DEPTH = 64
+const MAX_TELEGRAM_UPDATE_NODES = 50_000
+const MAX_TELEGRAM_UPDATE_PROPERTIES = 100_000
+const MAX_TELEGRAM_UPDATE_ARRAY_ITEMS = 100_000
+const MAX_TELEGRAM_UPDATE_STRING_UTF16_CODE_UNITS = 2_000_000
+
+type TelegramOwnDataContainer = Record<string, unknown> | unknown[]
+
+type TelegramOwnDataDescriptor = PropertyDescriptor & { value: unknown }
+
+type TelegramOwnDataFrame = {
+  source: object
+  target: TelegramOwnDataContainer
+  depth: number
+  inRichMessage: boolean
+  arrayLimit?: number
+}
+
+const rejectTelegramUpdate = (reason: string): never => {
+  throw new Error(`Invalid Telegram update: ${reason}`)
+}
+
+const isObjectValue = (value: unknown): value is object =>
+  value !== null && typeof value === "object"
+
+const createDetachedContainer = (value: object): TelegramOwnDataContainer => {
+  if (nodeUtilTypes.isProxy(value)) {
+    return rejectTelegramUpdate("proxies are not allowed")
+  }
+
+  return Array.isArray(value) ? [] : {}
+}
+
+const defineOwnData = (
+  target: TelegramOwnDataContainer,
+  key: string,
+  value: unknown,
+) => {
+  Object.defineProperty(target, key, {
+    configurable: true,
+    enumerable: true,
+    value,
+    writable: true,
+  })
+}
+
+const isOwnDataDescriptor = (
+  descriptor: PropertyDescriptor | undefined,
+): descriptor is TelegramOwnDataDescriptor =>
+  descriptor !== undefined && "value" in descriptor
+
+const isEnumerableOwnDataDescriptor = (
+  descriptor: PropertyDescriptor | undefined,
+): descriptor is TelegramOwnDataDescriptor =>
+  descriptor?.enumerable === true && isOwnDataDescriptor(descriptor)
+
+const preflightTelegramUpdate = (value: unknown): unknown => {
+  let arrayItems = 0
+  let nodes = 0
+  let properties = 0
+  let stringWork = 0
+
+  const accountForString = (text: string) => {
+    stringWork += text.length
+    if (stringWork > MAX_TELEGRAM_UPDATE_STRING_UTF16_CODE_UNITS) {
+      rejectTelegramUpdate("string data is too large")
+    }
+  }
+
+  const validatePrimitive = (item: unknown) => {
+    if (typeof item === "string") {
+      accountForString(item)
+      return
+    }
+    if (
+      typeof item === "bigint" ||
+      typeof item === "function" ||
+      typeof item === "symbol"
+    ) {
+      rejectTelegramUpdate("non-JSON data is not allowed")
+    }
+  }
+
+  if (!isObjectValue(value)) {
+    validatePrimitive(value)
+    return value
+  }
+
+  const root = createDetachedContainer(value)
+  const stack: TelegramOwnDataFrame[] = [
+    {
+      source: value,
+      target: root,
+      depth: 0,
+      inRichMessage: false,
+    },
+  ]
+  const seen = new WeakSet<object>()
+
+  const copyDescriptorValue = (
+    frame: TelegramOwnDataFrame,
+    key: string,
+    descriptorValue: unknown,
+  ) => {
+    accountForString(key)
+    const inRichMessage = frame.inRichMessage || key === "rich_message"
+
+    if (!isObjectValue(descriptorValue)) {
+      validatePrimitive(descriptorValue)
+      defineOwnData(frame.target, key, descriptorValue)
+      return
+    }
+
+    const target = createDetachedContainer(descriptorValue)
+    defineOwnData(frame.target, key, target)
+
+    let arrayLimit: number | undefined
+    if (inRichMessage && key === "blocks") {
+      arrayLimit = TELEGRAM_RICH_MESSAGE_MAX_BLOCKS
+    } else if (inRichMessage && key === "media") {
+      arrayLimit = TELEGRAM_RICH_MESSAGE_MAX_MEDIA
+    }
+
+    stack.push({
+      source: descriptorValue,
+      target,
+      depth: frame.depth + 1,
+      inRichMessage,
+      arrayLimit,
+    })
+  }
+
+  while (stack.length > 0) {
+    const frame = stack.pop()
+    if (!frame) {
+      break
+    }
+
+    if (nodeUtilTypes.isProxy(frame.source)) {
+      rejectTelegramUpdate("proxies are not allowed")
+    }
+    if (seen.has(frame.source)) {
+      rejectTelegramUpdate(
+        "cycles and repeated object identities are not allowed",
+      )
+    }
+    seen.add(frame.source)
+
+    nodes += 1
+    if (nodes > MAX_TELEGRAM_UPDATE_NODES) {
+      rejectTelegramUpdate("object graph is too large")
+    }
+    if (frame.depth > MAX_TELEGRAM_UPDATE_DEPTH) {
+      rejectTelegramUpdate("object graph is too deep")
+    }
+
+    const isArray = Array.isArray(frame.source)
+    const prototype = Object.getPrototypeOf(frame.source)
+    if (
+      (isArray && prototype !== Array.prototype) ||
+      (!isArray && prototype !== Object.prototype)
+    ) {
+      rejectTelegramUpdate("custom object prototypes are not allowed")
+    }
+
+    if (isArray) {
+      const lengthDescriptor = Object.getOwnPropertyDescriptor(
+        frame.source,
+        "length",
+      )
+      if (
+        !isOwnDataDescriptor(lengthDescriptor) ||
+        typeof lengthDescriptor.value !== "number"
+      ) {
+        return rejectTelegramUpdate("array length must be own data")
+      }
+      const length = lengthDescriptor.value
+      if (frame.arrayLimit !== undefined && length > frame.arrayLimit) {
+        rejectTelegramUpdate("rich-message array is too large")
+      }
+      if (
+        length > MAX_TELEGRAM_UPDATE_ARRAY_ITEMS ||
+        arrayItems > MAX_TELEGRAM_UPDATE_ARRAY_ITEMS - length
+      ) {
+        rejectTelegramUpdate("array data is too large")
+      }
+      arrayItems += length
+
+      const keys = Reflect.ownKeys(frame.source)
+      if (keys.some((key) => typeof key === "symbol")) {
+        rejectTelegramUpdate("symbol keys are not allowed")
+      }
+      if (keys.length !== length + 1) {
+        rejectTelegramUpdate("arrays must be dense and have no extra keys")
+      }
+      properties += keys.length
+      if (properties > MAX_TELEGRAM_UPDATE_PROPERTIES) {
+        rejectTelegramUpdate("object graph has too many properties")
+      }
+
+      for (let index = 0; index < length; index += 1) {
+        const key = String(index)
+        const descriptor = Object.getOwnPropertyDescriptor(frame.source, key)
+        if (!isEnumerableOwnDataDescriptor(descriptor)) {
+          return rejectTelegramUpdate("arrays must contain enumerable own data")
+        }
+        copyDescriptorValue(frame, key, descriptor.value)
+      }
+      continue
+    }
+
+    const keys = Reflect.ownKeys(frame.source)
+    if (keys.some((key) => typeof key === "symbol")) {
+      rejectTelegramUpdate("symbol keys are not allowed")
+    }
+    properties += keys.length
+    if (properties > MAX_TELEGRAM_UPDATE_PROPERTIES) {
+      rejectTelegramUpdate("object graph has too many properties")
+    }
+
+    for (const key of keys) {
+      if (typeof key !== "string") {
+        return rejectTelegramUpdate("symbol keys are not allowed")
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(frame.source, key)
+      if (!isEnumerableOwnDataDescriptor(descriptor)) {
+        return rejectTelegramUpdate("objects must contain enumerable own data")
+      }
+      copyDescriptorValue(frame, key, descriptor.value)
+    }
+  }
+
+  return root
 }
 
 // ─── Telegram entity schemas ─────────────────────────────────────────────────
@@ -242,30 +482,15 @@ const telegramCaptionEntitiesSchema = z
     }
   })
 
-const richMessageRootWithoutAccessorsSchema = z.custom<Record<string, unknown>>(
-  (value) => {
-    if (!(value && typeof value === "object" && !Array.isArray(value))) {
-      return false
-    }
-
-    return Object.values(Object.getOwnPropertyDescriptors(value)).every(
-      (descriptor) => "value" in descriptor,
-    )
-  },
-  "Telegram rich_message must be an accessor-free object",
-)
-
-const telegramWebhookRichMessageSchema = richMessageRootWithoutAccessorsSchema
-  .pipe(
-    z.strictObject({
-      is_rtl: z.boolean().optional(),
-      skip_entity_detection: z.boolean().optional(),
-      media: z.array(z.unknown()).optional(),
-      html: z.string().optional(),
-      markdown: z.string().optional(),
-      blocks: z.array(z.unknown()).optional(),
-    }),
-  )
+const telegramWebhookRichMessageSchema = z
+  .strictObject({
+    is_rtl: z.boolean().optional(),
+    skip_entity_detection: z.boolean().optional(),
+    media: z.array(z.unknown()).optional(),
+    html: z.string().optional(),
+    markdown: z.string().optional(),
+    blocks: z.array(z.unknown()).optional(),
+  })
   .transform((richMessage) => {
     const canonicalRichMessage: Record<string, unknown> = {}
 
@@ -384,11 +609,50 @@ const cloneCanonicalRichMessage = (value: unknown): unknown => {
   return root
 }
 
+const isSafeRichMessageUrl = (value: string): boolean => {
+  try {
+    const url = new URL(value)
+    return url.protocol === "http:" || url.protocol === "https:"
+  } catch {
+    return false
+  }
+}
+
 export const telegramIncomingRichMessageSchema =
   telegramWebhookRichMessageSchema
     .transform(cloneCanonicalRichMessage)
     .pipe(z.any())
     .pipe(canonicalTelegramRichMessageSchema)
+    .superRefine((richMessage, ctx) => {
+      const stack: unknown[] = [richMessage]
+
+      while (stack.length > 0) {
+        const value = stack.pop()
+        if (Array.isArray(value)) {
+          stack.push(...value)
+          continue
+        }
+        if (!isObjectValue(value)) {
+          continue
+        }
+
+        for (const [key, child] of Object.entries(value)) {
+          if (
+            key === "url" &&
+            (typeof child !== "string" || !isSafeRichMessageUrl(child))
+          ) {
+            ctx.addIssue({
+              code: "custom",
+              message: "Telegram rich_message contains an unsafe URL",
+            })
+            return
+          }
+          if (isObjectValue(child)) {
+            stack.push(child)
+          }
+        }
+      }
+    })
 export type TelegramIncomingRichMessage = z.infer<
   typeof telegramIncomingRichMessageSchema
 >
@@ -438,12 +702,16 @@ export const telegramMessageSchema = z
     from: telegramUserSchema.optional(),
     chat: telegramChatSchema,
     date: safeIntegerSchema,
-    text: z.string().optional(),
+    text: z.string().max(TELEGRAM_MESSAGE_MAX_TEXT_UTF16_CODE_UNITS).optional(),
     entities: telegramMessageEntitiesSchema.optional(),
-    caption: z.string().optional(),
+    caption: z
+      .string()
+      .max(TELEGRAM_CAPTION_MAX_TEXT_UTF16_CODE_UNITS)
+      .optional(),
     caption_entities: telegramCaptionEntitiesSchema.optional(),
     effect_id: z.string().optional(),
     has_media_spoiler: z.boolean().optional(),
+    show_caption_above_media: z.boolean().optional(),
     rich_message: telegramIncomingRichMessageSchema.optional(),
     photo: z.array(telegramPhotoSizeSchema).optional(),
     document: telegramFileSchema.optional(),
@@ -499,11 +767,14 @@ export const telegramCallbackQuerySchema = z.object({
 })
 export type TelegramCallbackQuery = z.infer<typeof telegramCallbackQuerySchema>
 
-export const telegramUpdateSchema = z.object({
-  update_id: safeIntegerSchema,
-  message: telegramMessageSchema.optional(),
-  callback_query: telegramCallbackQuerySchema.optional(),
-})
+export const telegramUpdateSchema = z.preprocess(
+  preflightTelegramUpdate,
+  z.object({
+    update_id: safeIntegerSchema,
+    message: telegramMessageSchema.optional(),
+    callback_query: telegramCallbackQuerySchema.optional(),
+  }),
+)
 export type TelegramUpdate = z.infer<typeof telegramUpdateSchema>
 
 // ─── Outgoing message types ───────────────────────────────────────────────────

@@ -160,6 +160,7 @@ const getTelegramMetadata = (
     message.caption_entities !== undefined ||
     message.effect_id !== undefined ||
     message.has_media_spoiler !== undefined ||
+    message.show_caption_above_media !== undefined ||
     message.rich_message !== undefined
   if (!hasMetadata) {
     return
@@ -176,6 +177,9 @@ const getTelegramMetadata = (
   }
   if (message.has_media_spoiler !== undefined) {
     metadata.hasMediaSpoiler = message.has_media_spoiler
+  }
+  if (message.show_caption_above_media !== undefined) {
+    metadata.showCaptionAboveMedia = message.show_caption_above_media
   }
   if (message.caption_entities !== undefined && message.caption !== undefined) {
     metadata.caption = {
@@ -277,14 +281,64 @@ const getMessageAttachments = async (
   message: TelegramMessage,
 ): Promise<IncomingAttachment[]> => {
   const attachments: IncomingAttachment[] = []
+  const topLevelFileIds = new Set<string>()
+
+  const appendTopLevelAttachment = async (fileId: string, mimeType: string) => {
+    topLevelFileIds.add(fileId)
+    const attachment = await downloadAndUploadFile(ctx, fileId, mimeType)
+    if (attachment) {
+      attachments.push(attachment)
+    }
+  }
 
   if (message.photo) {
     const largestPhoto = getLargestPhoto(message.photo)
     if (largestPhoto) {
+      await appendTopLevelAttachment(largestPhoto.file_id, "image/jpeg")
+    }
+  }
+
+  if (message.document) {
+    await appendTopLevelAttachment(
+      message.document.file_id,
+      message.document.mime_type ?? "application/octet-stream",
+    )
+  }
+
+  if (message.audio) {
+    await appendTopLevelAttachment(
+      message.audio.file_id,
+      message.audio.mime_type ?? "audio/mpeg",
+    )
+  }
+
+  if (message.video) {
+    await appendTopLevelAttachment(
+      message.video.file_id,
+      message.video.mime_type ?? "video/mp4",
+    )
+  }
+
+  if (message.voice) {
+    await appendTopLevelAttachment(
+      message.voice.file_id,
+      message.voice.mime_type ?? "audio/ogg",
+    )
+  }
+
+  if (message.rich_message) {
+    const seenFileIds = new Set(topLevelFileIds)
+    for (const source of getRichMessageAttachmentSources(
+      message.rich_message,
+    )) {
+      if (seenFileIds.has(source.fileId)) {
+        continue
+      }
+      seenFileIds.add(source.fileId)
       const attachment = await downloadAndUploadFile(
         ctx,
-        largestPhoto.file_id,
-        "image/jpeg",
+        source.fileId,
+        source.mimeType,
       )
       if (attachment) {
         attachments.push(attachment)
@@ -292,51 +346,144 @@ const getMessageAttachments = async (
     }
   }
 
-  if (message.document) {
-    const attachment = await downloadAndUploadFile(
-      ctx,
-      message.document.file_id,
-      message.document.mime_type ?? "application/octet-stream",
-    )
-    if (attachment) {
-      attachments.push(attachment)
-    }
-  }
-
-  if (message.audio) {
-    const attachment = await downloadAndUploadFile(
-      ctx,
-      message.audio.file_id,
-      message.audio.mime_type ?? "audio/mpeg",
-    )
-    if (attachment) {
-      attachments.push(attachment)
-    }
-  }
-
-  if (message.video) {
-    const attachment = await downloadAndUploadFile(
-      ctx,
-      message.video.file_id,
-      message.video.mime_type ?? "video/mp4",
-    )
-    if (attachment) {
-      attachments.push(attachment)
-    }
-  }
-
-  if (message.voice) {
-    const attachment = await downloadAndUploadFile(
-      ctx,
-      message.voice.file_id,
-      message.voice.mime_type ?? "audio/ogg",
-    )
-    if (attachment) {
-      attachments.push(attachment)
-    }
-  }
-
   return attachments
+}
+
+type TelegramRichMediaType =
+  | "animation"
+  | "audio"
+  | "photo"
+  | "video"
+  | "voice_note"
+
+type TelegramAttachmentSource = {
+  fileId: string
+  mimeType: string
+}
+
+const telegramRichMediaTypes = new Set<TelegramRichMediaType>([
+  "animation",
+  "audio",
+  "photo",
+  "video",
+  "voice_note",
+])
+
+const telegramRichMediaMimeTypes: Readonly<
+  Record<TelegramRichMediaType, string>
+> = {
+  animation: "video/mp4",
+  audio: "audio/mpeg",
+  photo: "image/jpeg",
+  video: "video/mp4",
+  voice_note: "audio/ogg",
+}
+
+const telegramUriSchemePattern = /^[a-z][a-z\d+.-]*:/i
+
+const isTelegramRichMediaType = (
+  value: unknown,
+): value is TelegramRichMediaType =>
+  typeof value === "string" &&
+  telegramRichMediaTypes.has(value as TelegramRichMediaType)
+
+const isTelegramFileId = (value: unknown): value is string =>
+  typeof value === "string" &&
+  value.length > 0 &&
+  value.trim() === value &&
+  !telegramUriSchemePattern.test(value) &&
+  !value.startsWith("//")
+
+const getRichMediaMimeType = (
+  type: TelegramRichMediaType,
+  media: Record<string, unknown>,
+): string => {
+  const explicitMimeType = media.mime_type ?? media.mimeType
+  if (typeof explicitMimeType === "string") {
+    return explicitMimeType
+  }
+  return telegramRichMediaMimeTypes[type]
+}
+
+const getLargestRichPhoto = (
+  value: unknown,
+): Record<string, unknown> | undefined => {
+  if (!Array.isArray(value)) {
+    return asRecord(value)
+  }
+
+  return value.reduce<Record<string, unknown> | undefined>((largest, photo) => {
+    const record = asRecord(photo)
+    if (!record) {
+      return largest
+    }
+    if (!largest) {
+      return record
+    }
+    return typeof record.file_size === "number" &&
+      typeof largest.file_size === "number" &&
+      record.file_size > largest.file_size
+      ? record
+      : largest
+  }, undefined)
+}
+
+const getRichMessageAttachmentSources = (
+  richMessage: TelegramIncomingRichMessage,
+): TelegramAttachmentSource[] => {
+  const sources: TelegramAttachmentSource[] = []
+  const append = (
+    type: unknown,
+    fileId: unknown,
+    media: Record<string, unknown>,
+  ) => {
+    if (!(isTelegramRichMediaType(type) && isTelegramFileId(fileId))) {
+      return
+    }
+    sources.push({
+      fileId,
+      mimeType: getRichMediaMimeType(type, media),
+    })
+  }
+
+  if (Array.isArray(richMessage.media)) {
+    for (const mediaItem of richMessage.media) {
+      const media = asRecord(asRecord(mediaItem)?.media)
+      if (media) {
+        append(media.type, media.media, media)
+      }
+    }
+  }
+
+  const blocks = Array.isArray(richMessage.blocks) ? richMessage.blocks : []
+  const stack: unknown[] = [...blocks].reverse()
+  while (stack.length > 0) {
+    const block = asRecord(stack.pop())
+    if (!block) {
+      continue
+    }
+
+    const type = block.type
+    if (isTelegramRichMediaType(type)) {
+      const mediaValue =
+        block[type] ?? (type === "voice_note" ? block.voiceNote : undefined)
+      const media =
+        type === "photo"
+          ? getLargestRichPhoto(mediaValue)
+          : asRecord(mediaValue)
+      if (media) {
+        append(type, media.file_id ?? media.fileId, media)
+      }
+    }
+
+    if (Array.isArray(block.blocks)) {
+      for (let index = block.blocks.length - 1; index >= 0; index -= 1) {
+        stack.push(block.blocks[index])
+      }
+    }
+  }
+
+  return sources
 }
 
 const downloadAndUploadFile = async (
@@ -370,8 +517,8 @@ const downloadAndUploadFile = async (
       mimeType,
       size: bytes.byteLength,
     }
-  } catch (error) {
-    logger.error(error, "downloadAndUploadFile error")
+  } catch {
+    logger.error("downloadAndUploadFile error")
     return null
   }
 }

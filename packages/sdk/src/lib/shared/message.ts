@@ -50,6 +50,7 @@ export type TelegramIncomingMessageMetadata = {
   chatType: string
   messageEffectId?: string
   hasMediaSpoiler?: boolean
+  showCaptionAboveMedia?: boolean
   entities?: TelegramMessageEntity[]
   caption?: {
     text: string
