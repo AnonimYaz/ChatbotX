@@ -777,6 +777,29 @@ describe("MessageInput manual submission seams", () => {
       expect(messageInputHarness.resetFormAndAction).not.toHaveBeenCalled()
     })
 
+    test("disables the original conversation after navigation without mutating the untouched form", () => {
+      renderConversation("conv-a")
+      const lifecycleA = lifecycleFor("conv-a")
+      const inputA = {
+        text: "Message A",
+        files: [new File(["photo"], "photo.png", { type: "image/png" })],
+        clientId: "303",
+        telegram: validTelegramOptions,
+      }
+      act(() => lifecycleA.onExecute({ input: inputA }))
+
+      renderConversation("conv-b")
+      const switchedValues = structuredClone(messageInputHarness.values)
+      act(() => lifecycleA.onSuccess({ input: structuredClone(inputA) }))
+
+      expect(messageInputHarness.disableBot).toHaveBeenCalledTimes(1)
+      expect(messageInputHarness.disableBot).toHaveBeenCalledWith({
+        ids: ["conv-a"],
+      })
+      expect(messageInputHarness.values).toEqual(switchedValues)
+      expect(messageInputHarness.resetFormAndAction).not.toHaveBeenCalled()
+    })
+
     test("stale overlapping success cannot clear the newer retry draft", () => {
       renderConversation("conv-a")
       const lifecycle = lifecycleFor("conv-a")

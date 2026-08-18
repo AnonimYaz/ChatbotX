@@ -119,6 +119,9 @@ export const MessageInput = () => {
       }
     >(),
   )
+  const manualSuccessObligationsRef = useRef(
+    new Map<string, { conversationId: string }>(),
+  )
 
   const { execute: disableBot } = useAction(
     disableBotAction.bind(null, conversation?.workspaceId ?? ""),
@@ -195,6 +198,9 @@ export const MessageInput = () => {
               conversationId: conversation.id,
               draftClientId,
             })
+            manualSuccessObligationsRef.current.set(clientId, {
+              conversationId: conversation.id,
+            })
             setReplyToMessage(null)
             form.reset(createManualMessageFormReset(draftClientId, telegram))
           }
@@ -210,6 +216,19 @@ export const MessageInput = () => {
               ? input.clientId
               : ""
           const submission = manualSubmissionsRef.current.get(completedClientId)
+          const successObligation =
+            manualSuccessObligationsRef.current.get(completedClientId)
+
+          manualSubmissionsRef.current.delete(completedClientId)
+          manualSuccessObligationsRef.current.delete(completedClientId)
+
+          if (
+            successObligation !== undefined &&
+            conversation?.id === successObligation.conversationId &&
+            isConversationActive(conversation)
+          ) {
+            disableBot({ ids: [successObligation.conversationId] })
+          }
 
           if (
             submission === undefined ||
@@ -219,10 +238,6 @@ export const MessageInput = () => {
             return
           }
 
-          manualSubmissionsRef.current.delete(completedClientId)
-          if (conversation && isConversationActive(conversation)) {
-            disableBot({ ids: [conversation.id] })
-          }
           textareaRef.current?.focus()
 
           if (form.getValues("clientId") === submission.draftClientId) {
@@ -237,6 +252,7 @@ export const MessageInput = () => {
             typeof input.clientId === "string"
           ) {
             manualSubmissionsRef.current.delete(input.clientId)
+            manualSuccessObligationsRef.current.delete(input.clientId)
           }
         },
         onSettled: ({ input }: { input: unknown }) => {
@@ -247,6 +263,7 @@ export const MessageInput = () => {
             typeof input.clientId === "string"
           ) {
             manualSubmissionsRef.current.delete(input.clientId)
+            manualSuccessObligationsRef.current.delete(input.clientId)
           }
         },
       },
