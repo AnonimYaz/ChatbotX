@@ -32,7 +32,38 @@ const _incomingMessage: IncomingMessage = {
   text: "Hello",
   contentAttributes: {
     telegram: {
-      keyboardMode: "reply",
+      chatType: "private",
+    },
+    providerTraceId: "trace-1",
+  },
+}
+
+const _outgoingRejectsIncomingTelegramMetadata: OutgoingMessage = {
+  id: "message-incoming-metadata",
+  workspaceId: "workspace-1",
+  conversationId: "conversation-1",
+  contentType: "text",
+  text: "Hello",
+  messageType: "outgoing",
+  contentAttributes: {
+    telegram: {
+      // @ts-expect-error Incoming chat metadata is not valid outbound configuration.
+      chatType: "private",
+    },
+    providerTraceId: "trace-2",
+  },
+}
+
+const _incomingRejectsOutgoingTelegramOptions: IncomingMessage = {
+  sourceId: "message-outgoing-options",
+  contentType: "text",
+  messageType: "incoming",
+  text: "Hello",
+  contentAttributes: {
+    telegram: {
+      chatType: "private",
+      // @ts-expect-error Outbound HTML is not incoming Telegram metadata.
+      html: "<b>Hello</b>",
     },
   },
 }

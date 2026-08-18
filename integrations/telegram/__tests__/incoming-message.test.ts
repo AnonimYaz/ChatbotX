@@ -22,6 +22,29 @@ const ctx = {
   },
 } as never
 
+const createAttachmentPayload = (message: Record<string, unknown>) => ({
+  update_id: 100,
+  message: {
+    message_id: 100,
+    chat: { id: 100, type: "private" },
+    date: 1_765_440_000,
+    ...message,
+  },
+})
+
+const receiveAttachmentMessage = (
+  attachmentCtx: typeof ctx,
+  message: Record<string, unknown>,
+) =>
+  receiveMessage({
+    ctx: attachmentCtx,
+    data: {
+      integrationType: "telegram",
+      integrationIdentifier: "bot-1",
+      payload: createAttachmentPayload(message),
+    },
+  })
+
 describe("receiveMessage", () => {
   beforeEach(() => {
     mocks.getTelegramFileUrl.mockReset()
@@ -290,8 +313,7 @@ describe("receiveMessage", () => {
       uploader: { putObject },
     } as never
     mocks.getTelegramFileUrl.mockImplementation(
-      async (_auth, fileId: string) =>
-        `https://telegram-files.example/${fileId}`,
+      (_auth, fileId: string) => `https://telegram-files.example/${fileId}`,
     )
     const fetchMock = vi.fn().mockImplementation(
       async () =>
@@ -446,6 +468,242 @@ describe("receiveMessage", () => {
         }),
       ]),
     )
+  })
+
+  test("limits deterministic unique attachment sources before starting network work", async () => {
+    const completedUploads: string[] = []
+    const putObject = vi.fn((originPath: string) => {
+      completedUploads.push(originPath)
+    })
+    const attachmentCtx = {
+      auth: { secretText: "telegram-token" },
+      storagePrefix: "telegram/incoming",
+      uploader: { putObject },
+    } as never
+    mocks.getTelegramFileUrl.mockImplementation((_auth, fileId: string) => {
+      expect(completedUploads).toHaveLength(
+        mocks.getTelegramFileUrl.mock.calls.length - 1,
+      )
+      return `https://telegram-files.example/${fileId}`
+    })
+    const fetchMock = vi.fn(() => new Response(Uint8Array.of(1)))
+    vi.stubGlobal("fetch", fetchMock)
+
+    const richMedia = Array.from({ length: 7 }, (_, index) => ({
+      id: `rich-${index}`,
+      media: { type: "photo", media: `rich-file-${index}` },
+    }))
+    const result = await receiveAttachmentMessage(attachmentCtx, {
+      photo: [
+        {
+          file_id: "top-photo",
+          file_unique_id: "top-photo-unique",
+          width: 100,
+          height: 100,
+        },
+      ],
+      document: {
+        file_id: "top-document",
+        file_unique_id: "top-document-unique",
+      },
+      audio: { file_id: "top-audio", file_unique_id: "top-audio-unique" },
+      video: { file_id: "top-video", file_unique_id: "top-video-unique" },
+      voice: { file_id: "top-voice", file_unique_id: "top-voice-unique" },
+      rich_message: { blocks: [{ type: "divider" }], media: richMedia },
+    })
+
+    const expectedFileIds = [
+      "top-photo",
+      "top-document",
+      "top-audio",
+      "top-video",
+      "top-voice",
+      "rich-file-0",
+      "rich-file-1",
+      "rich-file-2",
+      "rich-file-3",
+      "rich-file-4",
+    ]
+    expect(
+      mocks.getTelegramFileUrl.mock.calls.map(([, fileId]) => fileId),
+    ).toEqual(expectedFileIds)
+    expect(fetchMock).toHaveBeenCalledTimes(10)
+    expect(putObject).toHaveBeenCalledTimes(10)
+    expect(result.message?.attachments).toHaveLength(10)
+  })
+
+  test("rejects oversized Content-Length before reading or uploading", async () => {
+    const cancel = vi.fn()
+    const putObject = vi.fn()
+    const attachmentCtx = {
+      auth: { secretText: "telegram-token" },
+      storagePrefix: "telegram/incoming",
+      uploader: { putObject },
+    } as never
+    mocks.getTelegramFileUrl.mockResolvedValue(
+      "https://telegram-files.example/big",
+    )
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        let emitted = 0
+        return new Response(
+          new ReadableStream({
+            pull(controller) {
+              emitted += 1
+              controller.enqueue(Uint8Array.of(emitted))
+              if (emitted === 2) {
+                controller.close()
+              }
+            },
+            cancel,
+          }),
+          { headers: { "Content-Length": String(20 * 1024 * 1024 + 1) } },
+        )
+      }),
+    )
+
+    const result = await receiveAttachmentMessage(attachmentCtx, {
+      document: { file_id: "big", file_unique_id: "big-unique" },
+    })
+
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(putObject).not.toHaveBeenCalled()
+    expect(result.message?.attachments).toEqual([])
+  })
+
+  test("cancels an oversized chunked body without uploading partial bytes", async () => {
+    const cancel = vi.fn()
+    const putObject = vi.fn()
+    const attachmentCtx = {
+      auth: { secretText: "telegram-token" },
+      storagePrefix: "telegram/incoming",
+      uploader: { putObject },
+    } as never
+    mocks.getTelegramFileUrl.mockResolvedValue(
+      "https://telegram-files.example/chunked",
+    )
+    const chunk = new Uint8Array(11 * 1024 * 1024)
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() => {
+        let emitted = 0
+        return new Response(
+          new ReadableStream({
+            pull(controller) {
+              emitted += 1
+              controller.enqueue(chunk)
+              if (emitted === 3) {
+                controller.close()
+              }
+            },
+            cancel,
+          }),
+        )
+      }),
+    )
+
+    const result = await receiveAttachmentMessage(attachmentCtx, {
+      document: { file_id: "chunked", file_unique_id: "chunked-unique" },
+    })
+
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(putObject).not.toHaveBeenCalled()
+    expect(result.message?.attachments).toEqual([])
+  })
+
+  test("stops at the aggregate buffered-byte limit without fetching later files", async () => {
+    const putObject = vi.fn()
+    const attachmentCtx = {
+      auth: { secretText: "telegram-token" },
+      storagePrefix: "telegram/incoming",
+      uploader: { putObject },
+    } as never
+    mocks.getTelegramFileUrl.mockImplementation(
+      (_auth, fileId: string) => `https://telegram-files.example/${fileId}`,
+    )
+    const cancel = vi.fn()
+    const twentyMiB = new Uint8Array(20 * 1024 * 1024)
+    const fetchMock = vi.fn((url: string) => {
+      if (url.endsWith("third")) {
+        return new Response(
+          new ReadableStream({
+            start(controller) {
+              controller.enqueue(new Uint8Array(10 * 1024 * 1024))
+              controller.enqueue(Uint8Array.of(1))
+            },
+            cancel,
+          }),
+        )
+      }
+      return new Response(twentyMiB)
+    })
+    vi.stubGlobal("fetch", fetchMock)
+
+    const result = await receiveAttachmentMessage(attachmentCtx, {
+      rich_message: {
+        blocks: [{ type: "divider" }],
+        media: ["first", "second", "third", "fourth"].map((fileId) => ({
+          id: fileId,
+          media: { type: "photo", media: fileId },
+        })),
+      },
+    })
+
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(
+      mocks.getTelegramFileUrl.mock.calls.map(([, fileId]) => fileId),
+    ).toEqual(["first", "second", "third"])
+    expect(fetchMock).toHaveBeenCalledTimes(3)
+    expect(putObject).toHaveBeenCalledTimes(2)
+    expect(result.message?.attachments).toHaveLength(2)
+  })
+
+  test("streams and uploads complete small attachment bodies", async () => {
+    const putObject = vi.fn()
+    const attachmentCtx = {
+      auth: { secretText: "telegram-token" },
+      storagePrefix: "telegram/incoming",
+      uploader: { putObject },
+    } as never
+    mocks.getTelegramFileUrl.mockResolvedValue(
+      "https://telegram-files.example/small",
+    )
+    const arrayBuffer = vi.spyOn(Response.prototype, "arrayBuffer")
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(Uint8Array.from([1, 2]))
+                controller.enqueue(Uint8Array.from([3, 4]))
+                controller.close()
+              },
+            }),
+            { headers: { "Content-Length": "4" } },
+          ),
+      ),
+    )
+
+    const result = await receiveAttachmentMessage(attachmentCtx, {
+      document: {
+        file_id: "small",
+        file_unique_id: "small-unique",
+        mime_type: "application/pdf",
+      },
+    })
+
+    expect(arrayBuffer).not.toHaveBeenCalled()
+    expect(putObject).toHaveBeenCalledWith(
+      expect.stringMatching(telegramIncomingPathPattern),
+      Buffer.from([1, 2, 3, 4]),
+      { ACL: "public-read", ContentType: "application/pdf" },
+    )
+    expect(result.message?.attachments).toEqual([
+      expect.objectContaining({ mimeType: "application/pdf", size: 4 }),
+    ])
   })
 
   test("does not log token-bearing Telegram file URLs on download failure", async () => {

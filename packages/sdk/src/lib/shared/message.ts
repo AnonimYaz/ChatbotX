@@ -59,8 +59,12 @@ export type TelegramIncomingMessageMetadata = {
   richMessage?: TelegramIncomingRichMessage
 }
 
-export type TelegramMessageContentAttributes = {
-  telegram?: TelegramMessageOptions | TelegramIncomingMessageMetadata
+export type TelegramOutgoingMessageContentAttributes = {
+  telegram?: TelegramMessageOptions
+}
+
+export type TelegramIncomingMessageContentAttributes = {
+  telegram?: TelegramIncomingMessageMetadata
 }
 
 export type OutgoingMessage = {
@@ -68,7 +72,7 @@ export type OutgoingMessage = {
   workspaceId: string
   additionalAttributes?: { [x: string]: unknown }
   contentAttributes?:
-    | ({ [x: string]: unknown } & TelegramMessageContentAttributes)
+    | ({ [x: string]: unknown } & TelegramOutgoingMessageContentAttributes)
     | null
   conversationId: string
   contentType: ContentType
@@ -95,7 +99,7 @@ export type IncomingMessage = {
     | MessageStoryReplyEntity
     | { [x: string]: unknown }
   ) &
-    TelegramMessageContentAttributes
+    TelegramIncomingMessageContentAttributes
   attachments?: IncomingAttachment[]
   clientId?: string | null
 }

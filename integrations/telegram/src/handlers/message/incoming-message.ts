@@ -281,68 +281,79 @@ const getMessageAttachments = async (
   message: TelegramMessage,
 ): Promise<IncomingAttachment[]> => {
   const attachments: IncomingAttachment[] = []
-  const topLevelFileIds = new Set<string>()
-
-  const appendTopLevelAttachment = async (fileId: string, mimeType: string) => {
-    topLevelFileIds.add(fileId)
-    const attachment = await downloadAndUploadFile(ctx, fileId, mimeType)
-    if (attachment) {
-      attachments.push(attachment)
-    }
-  }
+  const sources: TelegramAttachmentSource[] = []
 
   if (message.photo) {
     const largestPhoto = getLargestPhoto(message.photo)
     if (largestPhoto) {
-      await appendTopLevelAttachment(largestPhoto.file_id, "image/jpeg")
+      sources.push({ fileId: largestPhoto.file_id, mimeType: "image/jpeg" })
     }
   }
 
   if (message.document) {
-    await appendTopLevelAttachment(
-      message.document.file_id,
-      message.document.mime_type ?? "application/octet-stream",
-    )
+    sources.push({
+      fileId: message.document.file_id,
+      mimeType: message.document.mime_type ?? "application/octet-stream",
+    })
   }
 
   if (message.audio) {
-    await appendTopLevelAttachment(
-      message.audio.file_id,
-      message.audio.mime_type ?? "audio/mpeg",
-    )
+    sources.push({
+      fileId: message.audio.file_id,
+      mimeType: message.audio.mime_type ?? "audio/mpeg",
+    })
   }
 
   if (message.video) {
-    await appendTopLevelAttachment(
-      message.video.file_id,
-      message.video.mime_type ?? "video/mp4",
-    )
+    sources.push({
+      fileId: message.video.file_id,
+      mimeType: message.video.mime_type ?? "video/mp4",
+    })
   }
 
   if (message.voice) {
-    await appendTopLevelAttachment(
-      message.voice.file_id,
-      message.voice.mime_type ?? "audio/ogg",
-    )
+    sources.push({
+      fileId: message.voice.file_id,
+      mimeType: message.voice.mime_type ?? "audio/ogg",
+    })
   }
 
   if (message.rich_message) {
-    const seenFileIds = new Set(topLevelFileIds)
-    for (const source of getRichMessageAttachmentSources(
-      message.rich_message,
-    )) {
-      if (seenFileIds.has(source.fileId)) {
-        continue
-      }
-      seenFileIds.add(source.fileId)
-      const attachment = await downloadAndUploadFile(
-        ctx,
-        source.fileId,
-        source.mimeType,
-      )
-      if (attachment) {
-        attachments.push(attachment)
-      }
+    sources.push(...getRichMessageAttachmentSources(message.rich_message))
+  }
+
+  const uniqueSources: TelegramAttachmentSource[] = []
+  const seenFileIds = new Set<string>()
+  for (const source of sources) {
+    if (seenFileIds.has(source.fileId)) {
+      continue
+    }
+    seenFileIds.add(source.fileId)
+    uniqueSources.push(source)
+    if (uniqueSources.length === TELEGRAM_MAX_INCOMING_ATTACHMENTS) {
+      break
+    }
+  }
+
+  let bufferedBytes = 0
+  for (const source of uniqueSources) {
+    const remainingAggregateBytes =
+      TELEGRAM_MAX_INCOMING_ATTACHMENT_BYTES - bufferedBytes
+    if (remainingAggregateBytes <= 0) {
+      break
+    }
+    const result = await downloadAndUploadFile(
+      ctx,
+      source.fileId,
+      source.mimeType,
+      remainingAggregateBytes,
+    )
+    if (result.attachment) {
+      attachments.push(result.attachment)
+      bufferedBytes += result.attachment.size
+    }
+    if (result.aggregateLimitExceeded) {
+      break
     }
   }
 
@@ -360,6 +371,10 @@ type TelegramAttachmentSource = {
   fileId: string
   mimeType: string
 }
+
+const TELEGRAM_MAX_INCOMING_ATTACHMENTS = 10
+const TELEGRAM_MAX_INCOMING_FILE_BYTES = 20 * 1024 * 1024
+const TELEGRAM_MAX_INCOMING_ATTACHMENT_BYTES = 50 * 1024 * 1024
 
 const telegramRichMediaTypes = new Set<TelegramRichMediaType>([
   "animation",
@@ -490,36 +505,87 @@ const downloadAndUploadFile = async (
   ctx: Context<TelegramAuthValue>,
   fileId: string,
   mimeType: string,
-): Promise<IncomingAttachment | null> => {
+  remainingAggregateBytes: number,
+): Promise<{
+  attachment: IncomingAttachment | null
+  aggregateLimitExceeded: boolean
+}> => {
   try {
     const fileUrl = await getTelegramFileUrl(ctx.auth, fileId)
     if (!fileUrl) {
-      return null
+      return { attachment: null, aggregateLimitExceeded: false }
     }
 
     const response = await fetch(fileUrl)
     if (!(response.ok && response.body)) {
-      return null
+      return { attachment: null, aggregateLimitExceeded: false }
     }
 
-    const bytes = await response.arrayBuffer()
+    const maximumBytes = Math.min(
+      TELEGRAM_MAX_INCOMING_FILE_BYTES,
+      remainingAggregateBytes,
+    )
+    const contentLengthHeader = response.headers.get("content-length")
+    const contentLength = contentLengthHeader
+      ? Number(contentLengthHeader)
+      : undefined
+    if (
+      contentLength !== undefined &&
+      Number.isSafeInteger(contentLength) &&
+      contentLength >= 0 &&
+      contentLength > maximumBytes
+    ) {
+      await response.body.cancel().catch(() => undefined)
+      return {
+        attachment: null,
+        aggregateLimitExceeded:
+          remainingAggregateBytes < TELEGRAM_MAX_INCOMING_FILE_BYTES &&
+          contentLength > remainingAggregateBytes,
+      }
+    }
+
+    const reader = response.body.getReader()
+    const chunks: Uint8Array[] = []
+    let byteLength = 0
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        break
+      }
+      if (byteLength + value.byteLength > maximumBytes) {
+        await reader.cancel().catch(() => undefined)
+        return {
+          attachment: null,
+          aggregateLimitExceeded:
+            remainingAggregateBytes < TELEGRAM_MAX_INCOMING_FILE_BYTES &&
+            byteLength + value.byteLength > remainingAggregateBytes,
+        }
+      }
+      chunks.push(value)
+      byteLength += value.byteLength
+    }
+
+    const bytes = Buffer.concat(chunks, byteLength)
     const originPath = `${ctx.storagePrefix}/${createId()}`
 
-    await ctx.uploader?.putObject(originPath, Buffer.from(bytes), {
+    await ctx.uploader?.putObject(originPath, bytes, {
       ACL: "public-read",
       ContentType: mimeType,
     })
 
     return {
-      sourceId: createId(),
-      originPath,
-      fileType: guessFileTypeFromMimeType(mimeType),
-      mimeType,
-      size: bytes.byteLength,
+      attachment: {
+        sourceId: createId(),
+        originPath,
+        fileType: guessFileTypeFromMimeType(mimeType),
+        mimeType,
+        size: byteLength,
+      },
+      aggregateLimitExceeded: false,
     }
   } catch {
     logger.error("downloadAndUploadFile error")
-    return null
+    return { attachment: null, aggregateLimitExceeded: false }
   }
 }
 
