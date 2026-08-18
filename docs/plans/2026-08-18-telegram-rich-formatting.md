@@ -36,14 +36,17 @@
 - Modify: `packages/flow-config/src/steps/send-video.ts`
 - Modify: `packages/flow-config/src/steps/send-file.ts`
 - Modify: `packages/flow-config/src/steps/send-audio.ts`
+- Modify: `packages/flow-config/src/steps/send-gif.ts`
 - Modify: `packages/flow-config/src/steps/button.ts`
+- Modify: `packages/flow-config/src/steps/send-card.ts`
+- Modify: `packages/sdk/src/lib/shared/message.ts`
 - Test: `packages/flow-config/src/__tests__/telegram.test.ts`
 
 **RED tests:**
 - Accept every Bot API entity type, including `custom_emoji` and `date_time`.
 - Reject non-integer/negative/out-of-range UTF-16 entity ranges and invalid type-specific fields.
 - Require exactly one rich input variant (`html`, `markdown`, or `blocks`).
-- Bound normal text/caption/rich/draft/media arrays and validate HTTP(S) preview/media URLs.
+- Enforce Telegram's published Rich Message limits: 32,768 UTF-8 characters, 500 blocks, 16 nesting levels, 50 media items, and 20 table columns; also bound conventional text/captions/drafts and validate HTTP(S) preview/media URLs.
 - Accept `messageEffectId`, silent/protected flags, link preview options, spoiler/caption-above flags, inline/reply keyboard mode, and `primary|success|danger` button styles.
 - Preserve existing step defaults when `telegram` is absent.
 
@@ -108,9 +111,11 @@ Commit: `feat(telegram): support complete rich Bot API payloads`
 - Modify: `integrations/telegram/src/handlers/message/outgoing-message/index.ts`
 - Modify: `integrations/telegram/src/handlers/message/outgoing-message/send-text.ts`
 - Modify: `integrations/telegram/src/handlers/message/outgoing-message/send-attachment.ts`
+- Modify: `integrations/telegram/src/handlers/message/outgoing-message/send-gif.ts`
 - Modify: `integrations/telegram/src/handlers/message/outgoing-message/send-button.ts`
 - Modify: `integrations/telegram/src/handlers/message/outgoing-message/send-carousel.ts`
 - Modify: `integrations/telegram/src/handlers/message/outgoing-message/send-quick-reply.ts`
+- Modify: `apps/worker/src/chat/handlers/send-flow-step.ts` so canonical quick-reply/button objects preserve Telegram appearance metadata
 - Test: `integrations/telegram/__tests__/rich-outgoing-message.test.ts`
 - Test: `integrations/telegram/__tests__/rich-flow-step.test.ts`
 
@@ -198,6 +203,7 @@ Commit: `feat(telegram): persist manual rich message options`
 - Toolbar exposes bold, italic, underline, strike, spoiler, link/mention, inline/pre code/language, blockquote/expandable, custom emoji, and date-time controls.
 - The component emits plain text plus safe HTML.
 - ID dialogs validate numeric Telegram IDs; no nonexistent Bot API catalog is implied.
+- A small device-local custom-emoji library stores only operator-entered IDs/fallback labels and supports add/remove/reinsert; it never claims that the Bot API can enumerate the owner's emoji packs.
 - Paste and saved replies become escaped text, not active HTML.
 - Keyboard use and accessible labels work.
 
@@ -267,6 +273,9 @@ Commit: `feat(telegram): integrate rich inbox composer`
 - Modify: `apps/builder/src/features/flows/react-flow/steps/send-video/editor.tsx`
 - Modify: `apps/builder/src/features/flows/react-flow/steps/send-file/editor.tsx`
 - Modify: `apps/builder/src/features/flows/react-flow/steps/send-audio/editor.tsx`
+- Modify: `apps/builder/src/features/flows/react-flow/steps/send-gif/editor.tsx`
+- Modify: `apps/builder/src/features/flows/react-flow/steps/send-card/editor.tsx`
+- Modify: `apps/builder/src/features/flows/react-flow/steps/send-carousel/editor.tsx`
 - Modify: `apps/builder/src/features/flows/react-flow/button-editor-dialog.tsx`
 - Modify relevant viewers under `apps/builder/src/features/flows/react-flow/steps/*/viewer.tsx`
 - Test: `apps/builder/src/features/flows/react-flow/steps/__tests__/telegram-options.test.tsx`
@@ -341,10 +350,14 @@ Commit: `feat(telegram): document formatting eligibility in UI`
 
 **Commands:**
 ```bash
+pnpm lint
+pnpm check:circular
+pnpm turbo run check-types --concurrency=4
 pnpm --filter @chatbotx.io/flow-config test
 pnpm --filter @chatbotx.io/integration-telegram test
 pnpm --filter builder test
-pnpm turbo run check-types lint test --concurrency=4
+pnpm test
+pnpm test:coverage
 pnpm turbo run build --filter=builder --filter=worker --concurrency=2
 pnpm exec dependency-cruiser packages/flow-config/src integrations/telegram/src apps/builder/src/features/telegram --config .dependency-cruiser.cjs
 ```
