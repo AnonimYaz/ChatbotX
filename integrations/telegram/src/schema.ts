@@ -144,13 +144,18 @@ export type TelegramLinkPreviewOptions = {
 
 export type TelegramButtonStyle = "danger" | "primary" | "success"
 
-export type TelegramInlineKeyboardButton = {
+type TelegramInlineKeyboardButtonPresentation = {
   text: string
-  callback_data?: string
-  url?: string
   icon_custom_emoji_id?: string
   style?: TelegramButtonStyle
 }
+
+export type TelegramInlineKeyboardButton =
+  TelegramInlineKeyboardButtonPresentation &
+    (
+      | { url: string; callback_data?: never }
+      | { callback_data: string; url?: never }
+    )
 
 export type TelegramInlineKeyboardMarkup = {
   inline_keyboard: TelegramInlineKeyboardButton[][]

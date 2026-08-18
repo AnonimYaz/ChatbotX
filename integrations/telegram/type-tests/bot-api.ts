@@ -1,4 +1,5 @@
 import type {
+  TelegramInlineKeyboardButton,
   TelegramInputRichMessage,
   TelegramMessageEntity,
   TelegramSendAnimationRequest,
@@ -18,6 +19,32 @@ export const validHtmlMessage: TelegramSendMessageRequest = {
   chat_id: 42,
   text: "<b>Hello</b>",
   parse_mode: "HTML",
+}
+
+export const validInlineUrlButton: TelegramInlineKeyboardButton = {
+  text: "Open docs",
+  url: "https://example.com/docs",
+  icon_custom_emoji_id: "5368324170671202286",
+  style: "primary",
+}
+
+export const validInlineCallbackButton: TelegramInlineKeyboardButton = {
+  text: "Confirm",
+  callback_data: "confirm",
+  icon_custom_emoji_id: "5368324170671202286",
+  style: "success",
+}
+
+// @ts-expect-error inline keyboard buttons require exactly one action
+export const inlineButtonWithoutAction: TelegramInlineKeyboardButton = {
+  text: "No action",
+}
+
+// @ts-expect-error inline keyboard buttons cannot combine supported actions
+export const inlineButtonWithBothActions: TelegramInlineKeyboardButton = {
+  text: "Ambiguous action",
+  url: "https://example.com",
+  callback_data: "confirm",
 }
 
 export const messageWithAmbiguousFormatting: TelegramSendMessageRequest = {
