@@ -1,5 +1,8 @@
 import type {
   TelegramCaptionOptions,
+  TelegramDraftInputRichBlock,
+  TelegramFinalInputRichBlock,
+  TelegramIncomingRichBlock,
   TelegramInputRichBlock,
   TelegramMessageEntity,
   TelegramRichDraftMessage,
@@ -271,6 +274,78 @@ export const captionEntitiesWithoutText: TelegramCaptionOptions = {
 export const captionWithHtmlAndText: TelegramCaptionOptions = {
   html: "<b>Hello</b>",
   text: "Hello",
+}
+
+export const validFinalBlocks: readonly TelegramFinalInputRichBlock[] = [
+  { type: "paragraph", text: "P" },
+  { type: "heading", text: "H", size: 6 },
+  { type: "pre", text: "code", language: "ts" },
+  { type: "footer", text: "F" },
+  { type: "divider" },
+  { type: "mathematical_expression", expression: "x" },
+  { type: "anchor", name: "top" },
+  { type: "list", items: [{ blocks: [] }] },
+  { type: "blockquote", blocks: [], credit: "Ada" },
+  { type: "pullquote", text: "Q", credit: "Ada" },
+  { type: "collage", blocks: [], caption: { text: "C" } },
+  { type: "slideshow", blocks: [] },
+  { type: "table", cells: [[{ align: "left", valign: "top" }]] },
+  { type: "details", summary: "S", blocks: [], is_open: true },
+  {
+    type: "map",
+    location: { latitude: 1, longitude: 2 },
+    zoom: 1,
+    width: 1,
+    height: 1,
+  },
+  { type: "animation", animation: { type: "animation", media: "id" } },
+  { type: "audio", audio: { type: "audio", media: "id" } },
+  { type: "photo", photo: { type: "photo", media: "id" } },
+  { type: "video", video: { type: "video", media: "id" } },
+  { type: "voice_note", voice_note: { type: "voice_note", media: "id" } },
+]
+
+export const validDraftThinking: TelegramDraftInputRichBlock = {
+  type: "thinking",
+  text: "Working",
+}
+
+// @ts-expect-error thinking is draft-only
+export const invalidFinalThinking: TelegramFinalInputRichBlock =
+  validDraftThinking
+
+// @ts-expect-error incoming blocks cannot contain thinking
+export const invalidIncomingThinking: TelegramIncomingRichBlock =
+  validDraftThinking
+
+export const invalidFinalBlockquote: TelegramFinalInputRichBlock = {
+  type: "blockquote",
+  // @ts-expect-error blockquote requires blocks, not text
+  text: "Q",
+}
+
+export const invalidInputAnimation: TelegramFinalInputRichBlock = {
+  type: "animation",
+  // @ts-expect-error input animation requires InputMediaAnimation
+  animation: {
+    file_id: "f",
+    file_unique_id: "u",
+    width: 1,
+    height: 1,
+    duration: 1,
+  },
+}
+
+export const validIncomingAnimation: TelegramIncomingRichBlock = {
+  type: "animation",
+  animation: {
+    file_id: "f",
+    file_unique_id: "u",
+    width: 1,
+    height: 1,
+    duration: 1,
+  },
+  has_spoiler: true,
 }
 
 export const validTelegramRichMessages: readonly TelegramRichMessage[] = [

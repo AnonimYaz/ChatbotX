@@ -6,6 +6,9 @@ import {
   TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH,
   TELEGRAM_RICH_MESSAGE_MAX_TABLE_COLUMNS,
   TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS,
+  telegramDraftInputRichBlockSchema,
+  telegramFinalInputRichBlockSchema,
+  telegramIncomingRichBlockSchema,
   telegramInputRichBlockSchema,
   telegramInputRichMessageMediaSchema,
   telegramMessageBlockSchema,
@@ -1861,6 +1864,262 @@ describe("Telegram rich-formatting contracts", () => {
   })
 })
 
+describe("Telegram official RichBlock contexts", () => {
+  const caption = { text: "Caption", credit: "Credit" }
+  const location = { latitude: 51.5, longitude: -0.12 }
+  const inputMedia = (type: string) => ({ type, media: "file-id" })
+  const cell = { align: "left", valign: "top", text: "Cell" }
+  const validInputBlocks = [
+    { type: "paragraph", text: "P" },
+    { type: "heading", text: "H", size: 1 },
+    { type: "pre", text: "code", language: "ts" },
+    { type: "footer", text: "F" },
+    { type: "divider" },
+    { type: "mathematical_expression", expression: "x^2" },
+    { type: "anchor", name: "top" },
+    { type: "list", items: [{ blocks: [] }] },
+    { type: "blockquote", blocks: [], credit: "Ada" },
+    { type: "pullquote", text: "Quote", credit: "Ada" },
+    { type: "collage", blocks: [], caption },
+    { type: "slideshow", blocks: [], caption },
+    { type: "table", cells: [[cell]], caption: "Table" },
+    { type: "details", summary: "More", blocks: [], is_open: true },
+    { type: "map", location, zoom: 13, width: 400, height: 300, caption },
+    { type: "animation", animation: inputMedia("animation"), caption },
+    { type: "audio", audio: inputMedia("audio"), caption },
+    { type: "photo", photo: inputMedia("photo"), caption },
+    { type: "video", video: inputMedia("video"), caption },
+    { type: "voice_note", voice_note: inputMedia("voice_note"), caption },
+  ] as const
+
+  it("accepts all 20 final families and thinking only in drafts", () => {
+    expect(validInputBlocks).toHaveLength(20)
+    for (const block of validInputBlocks) {
+      expect(
+        telegramFinalInputRichBlockSchema.safeParse(block).success,
+        block.type,
+      ).toBe(true)
+      expect(
+        telegramDraftInputRichBlockSchema.safeParse(block).success,
+        block.type,
+      ).toBe(true)
+    }
+    const thinking = { type: "thinking", text: "Working" }
+    expect(telegramDraftInputRichBlockSchema.safeParse(thinking).success).toBe(
+      true,
+    )
+    expect(telegramFinalInputRichBlockSchema.safeParse(thinking).success).toBe(
+      false,
+    )
+    expect(telegramIncomingRichBlockSchema.safeParse(thinking).success).toBe(
+      false,
+    )
+  })
+
+  it("enforces required fields, exact true flags, bounds, and reserved keys", () => {
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({ type: "paragraph" })
+        .success,
+    ).toBe(false)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        type: "divider",
+        text: "no",
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        type: "heading",
+        text: "H",
+        size: 0,
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        type: "table",
+        cells: [[{ ...cell, is_header: false }]],
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        type: "map",
+        location,
+        zoom: 25,
+        width: 1,
+        height: 1,
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        type: "map",
+        location,
+        zoom: 1,
+        width: 21,
+        height: 1,
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        type: "paragraph",
+        text: "ok",
+        future_option: { n: 1 },
+      }).success,
+    ).toBe(true)
+  })
+
+  it("keeps input and incoming media and map arms directional", () => {
+    const animation = {
+      duration: 1,
+      file_id: "f",
+      file_unique_id: "u",
+      height: 1,
+      width: 1,
+    }
+    expect(
+      telegramIncomingRichBlockSchema.safeParse({
+        animation,
+        has_spoiler: true,
+        type: "animation",
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramIncomingRichBlockSchema.safeParse({
+        animation: inputMedia("animation"),
+        type: "animation",
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramIncomingRichBlockSchema.safeParse({
+        height: 1,
+        location,
+        type: "map",
+        width: 1,
+        zoom: 13,
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramIncomingRichBlockSchema.safeParse({
+        height: 1,
+        location,
+        type: "map",
+        width: 1,
+        zoom: 12,
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        items: [{ blocks: [] }],
+        type: "list",
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        items: [{ blocks: [], label: "1" }],
+        type: "list",
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramIncomingRichBlockSchema.safeParse({
+        items: [{ blocks: [], label: "1" }],
+        type: "list",
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramIncomingRichBlockSchema.safeParse({
+        items: [{ blocks: [] }],
+        type: "list",
+      }).success,
+    ).toBe(false)
+  })
+
+  it("uses the exact final and draft block contexts inside rich messages", () => {
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [{ type: "paragraph" }],
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramRichDraftMessageSchema.safeParse({
+        blocks: [{ text: "Working", type: "thinking" }],
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [{ text: "Working", type: "thinking" }],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("allows media only beside html or markdown representations", () => {
+    const media = [{ id: "photo", media: inputMedia("photo") }]
+    expect(
+      telegramRichMessageSchema.safeParse({ html: "<b>x</b>", media }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({ markdown: "**x**", media }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [{ text: "x", type: "paragraph" }],
+        media: [],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("rejects known fields on the wrong nested official object", () => {
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        caption: { label: "reserved", text: "Caption" },
+        photo: inputMedia("photo"),
+        type: "photo",
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        items: [{ blocks: [], caption: "reserved" }],
+        type: "list",
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        photo: { ...inputMedia("photo"), width: 1 },
+        type: "photo",
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        height: 1,
+        location: { ...location, file_id: "reserved" },
+        type: "map",
+        width: 1,
+        zoom: 1,
+      }).success,
+    ).toBe(false)
+  })
+
+  it("validates nested InputMedia caption entities with their official schema", () => {
+    const validEntity = { length: 1, offset: 0, type: "bold" }
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        photo: {
+          ...inputMedia("photo"),
+          caption_entities: [validEntity],
+        },
+        type: "photo",
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        photo: {
+          ...inputMedia("photo"),
+          caption_entities: [{ type: "bold" }],
+        },
+        type: "photo",
+      }).success,
+    ).toBe(false)
+  })
+})
+
 describe("Telegram Rich Message limits and draft contracts", () => {
   it("publishes the Rich Message limits", () => {
     expect({
@@ -2073,7 +2332,9 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     const overLimitRowCount = 500
     const tableBlock = (rowCount: number) => ({
       type: "table",
-      cells: Array.from({ length: rowCount }, () => [{ text: "Cell" }]),
+      cells: Array.from({ length: rowCount }, () => [
+        { align: "left", text: "Cell", valign: "top" },
+      ]),
     })
 
     expect(1 + atLimitRowCount).toBe(TELEGRAM_RICH_MESSAGE_MAX_BLOCKS)
@@ -2157,7 +2418,7 @@ describe("Telegram Rich Message limits and draft contracts", () => {
   it("combines table-cell RichText wrappers with their block depth", () => {
     const tableBlock = (text: unknown) => ({
       type: "table",
-      cells: [[{ text }]],
+      cells: [[{ align: "left", text, valign: "top" }]],
     })
     const blockDepth = TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH - 1
 
@@ -2247,17 +2508,17 @@ describe("Telegram Rich Message limits and draft contracts", () => {
           cells: [
             [
               {
+                align: "left",
                 provider: nestedProviderMetadata(32),
                 text: "Cell",
+                valign: "top",
               },
             ],
           ],
         },
-      ],
-      media: [
         {
-          id: "photo_1",
-          media: {
+          type: "photo",
+          photo: {
             type: "photo",
             media: "https://example.com/photo.jpg",
             provider: nestedProviderMetadata(32),
@@ -2275,7 +2536,7 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     )
     const blockquote = (credit: string) => ({
       type: "blockquote",
-      text: "x",
+      blocks: [paragraphBlock("x")],
       credit,
     })
 
@@ -2294,7 +2555,11 @@ describe("Telegram Rich Message limits and draft contracts", () => {
   it("accepts 20 table columns and rejects 21", () => {
     const atLimit = Array.from(
       { length: TELEGRAM_RICH_MESSAGE_MAX_TABLE_COLUMNS },
-      (_, index) => ({ text: `Cell ${index}` }),
+      (_, index) => ({
+        align: "left",
+        text: `Cell ${index}`,
+        valign: "top",
+      }),
     )
 
     expect(
@@ -2305,7 +2570,12 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     expect(
       telegramRichMessageSchema.safeParse({
         blocks: [
-          { type: "table", cells: [[...atLimit, { text: "Overflow" }]] },
+          {
+            type: "table",
+            cells: [
+              [...atLimit, { align: "left", text: "Overflow", valign: "top" }],
+            ],
+          },
         ],
       }).success,
     ).toBe(false)
@@ -2319,13 +2589,13 @@ describe("Telegram Rich Message limits and draft contracts", () => {
 
     expect(
       telegramRichMessageSchema.safeParse({
-        blocks: [paragraphBlock()],
+        html: "<b>Media</b>",
         media: atLimit,
       }).success,
     ).toBe(true)
     expect(
       telegramRichMessageSchema.safeParse({
-        blocks: [paragraphBlock()],
+        html: "<b>Media</b>",
         media: [...atLimit, mediaItem("overflow")],
       }).success,
     ).toBe(false)
@@ -2338,7 +2608,7 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     ]) {
       expect(
         telegramRichMessageSchema.safeParse({
-          blocks: [paragraphBlock()],
+          html: "<b>Media</b>",
           media: [mediaItem(id)],
         }).success,
         id,
@@ -2353,7 +2623,7 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     ]) {
       expect(
         telegramRichMessageSchema.safeParse({
-          blocks: [paragraphBlock()],
+          html: "<b>Media</b>",
           media: [mediaItem(id)],
         }).success,
         JSON.stringify(id),
@@ -2365,7 +2635,7 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     for (const type of ["animation", "audio", "photo", "video", "voice_note"]) {
       expect(
         telegramRichMessageSchema.safeParse({
-          blocks: [paragraphBlock()],
+          html: "<b>Media</b>",
           media: [mediaItem("media", type)],
         }).success,
         type,
@@ -2374,7 +2644,7 @@ describe("Telegram Rich Message limits and draft contracts", () => {
 
     expect(
       telegramRichMessageSchema.safeParse({
-        blocks: [paragraphBlock()],
+        html: "<b>Media</b>",
         media: [mediaItem("media", "document")],
       }).success,
     ).toBe(false)
@@ -2382,7 +2652,7 @@ describe("Telegram Rich Message limits and draft contracts", () => {
 
   it("round-trips Rich Message flags and media", () => {
     const value = {
-      blocks: [paragraphBlock()],
+      html: "<b>Media</b>",
       isRtl: true,
       skipEntityDetection: true,
       media: [mediaItem("photo_1")],
@@ -2411,7 +2681,7 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     const nestedBlocks = [
       {
         type: "blockquote",
-        text: sources.blockText,
+        blocks: [{ type: "paragraph", text: sources.blockText }],
         credit: sources.credit,
       },
     ]
@@ -2424,7 +2694,15 @@ describe("Telegram Rich Message limits and draft contracts", () => {
       {
         type: "table",
         caption: sources.tableCaption,
-        cells: [[{ text: sources.cellText }]],
+        cells: [
+          [
+            {
+              align: "left",
+              text: sources.cellText,
+              valign: "top",
+            },
+          ],
+        ],
       },
       {
         type: "photo",
@@ -2432,6 +2710,7 @@ describe("Telegram Rich Message limits and draft contracts", () => {
           text: sources.captionText,
           credit: sources.captionCredit,
         },
+        photo: { type: "photo", media: "file-id" },
       },
     ]
     const expected = structuredClone({ blocks: sourceBlocks })
@@ -2444,8 +2723,8 @@ describe("Telegram Rich Message limits and draft contracts", () => {
       summary: unknown
     }
     const parsedQuote = parsedDetails.blocks[0] as {
+      blocks: Array<{ text: unknown }>
       credit: unknown
-      text: unknown
     }
     const parsedTable = parsed.blocks[1] as {
       caption: unknown
@@ -2457,7 +2736,7 @@ describe("Telegram Rich Message limits and draft contracts", () => {
 
     expect(parsed.blocks).not.toBe(sourceBlocks)
     expect(parsedDetails.blocks).not.toBe(nestedBlocks)
-    expect(parsedQuote.text).not.toBe(sources.blockText)
+    expect(parsedQuote.blocks[0]?.text).not.toBe(sources.blockText)
     expect(parsedDetails.summary).not.toBe(sources.summary)
     expect(parsedQuote.credit).not.toBe(sources.credit)
     expect(parsedTable.caption).not.toBe(sources.tableCaption)
@@ -2475,7 +2754,7 @@ describe("Telegram Rich Message limits and draft contracts", () => {
 
     expect(parsed).toEqual(expected)
     for (const value of [
-      parsedQuote.text,
+      parsedQuote.blocks[0]?.text,
       parsedDetails.summary,
       parsedQuote.credit,
       parsedTable.caption,
@@ -2549,7 +2828,9 @@ describe("Telegram Rich Message limits and draft contracts", () => {
       },
     ])
     const tableRows = throwAfterFirstIndexedRead([
-      throwAfterFirstIndexedRead([{ text: "cell" }]),
+      throwAfterFirstIndexedRead([
+        { align: "left", text: "cell", valign: "top" },
+      ]),
     ])
     let captionTextReads = 0
     const caption = new Proxy(
@@ -2571,7 +2852,11 @@ describe("Telegram Rich Message limits and draft contracts", () => {
         { type: "details", summary: "summary", blocks: nestedBlocks },
         { type: "list", items: listItems },
         { type: "table", caption: "table", cells: tableRows },
-        { type: "photo", caption },
+        {
+          type: "photo",
+          caption,
+          photo: { type: "photo", media: "file-id" },
+        },
       ],
     }
 
@@ -2594,8 +2879,16 @@ describe("Telegram Rich Message limits and draft contracts", () => {
           type: "list",
           items: [{ blocks: [{ type: "paragraph", text: "listed" }] }],
         },
-        { type: "table", caption: "table", cells: [[{ text: "cell" }]] },
-        { type: "photo", caption: { text: "caption", credit: "credit" } },
+        {
+          type: "table",
+          caption: "table",
+          cells: [[{ align: "left", text: "cell", valign: "top" }]],
+        },
+        {
+          type: "photo",
+          caption: { text: "caption", credit: "credit" },
+          photo: { type: "photo", media: "file-id" },
+        },
       ],
     })
     expect(result.data.blocks).not.toBe(source.blocks)
@@ -2942,12 +3235,12 @@ describe("Telegram Rich Message limits and draft contracts", () => {
 
   it("allows attach references in final InputMedia objects", () => {
     const value = {
-      blocks: [paragraphBlock()],
+      html: "<b>Media</b>",
       media: [
         {
           id: "photo_1",
           media: {
-            type: "photo",
+            type: "video",
             media: "attach://photo",
             thumbnail: "attach://thumbnail",
             cover: "attach://cover",
