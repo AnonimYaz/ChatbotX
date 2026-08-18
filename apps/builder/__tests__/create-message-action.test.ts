@@ -1,6 +1,7 @@
 // @vitest-environment node
 
 import { beforeEach, describe, expect, test, vi } from "vitest"
+import { createMessageRequest } from "../src/features/messages/schema/mutation"
 
 const {
   mockChatQueueAdd,
@@ -9,6 +10,8 @@ const {
   mockDbUpdate,
   mockIntegrationQueueAdd,
   mockRepositoryCreate,
+  mockRepositoryCreateWithAttachments,
+  mockUploadMultipleFiles,
   updateBuilder,
 } = vi.hoisted(() => {
   const updateBuilder = {
@@ -19,17 +22,20 @@ const {
   updateBuilder.where.mockResolvedValue(undefined)
 
   const mockRepositoryCreate = vi.fn()
+  const mockRepositoryCreateWithAttachments = vi.fn()
 
   return {
     mockChatQueueAdd: vi.fn().mockResolvedValue(undefined),
     mockContactInboxUpdateTracking: vi.fn().mockResolvedValue(null),
     mockCreateMessageRepository: vi.fn().mockResolvedValue({
       create: mockRepositoryCreate,
-      createWithAttachments: vi.fn(),
+      createWithAttachments: mockRepositoryCreateWithAttachments,
     }),
     mockDbUpdate: vi.fn().mockReturnValue(updateBuilder),
     mockIntegrationQueueAdd: vi.fn().mockResolvedValue(undefined),
     mockRepositoryCreate,
+    mockRepositoryCreateWithAttachments,
+    mockUploadMultipleFiles: vi.fn(),
     updateBuilder,
   }
 })
@@ -87,7 +93,7 @@ vi.mock("@chatbotx.io/database/schema", () => ({
 }))
 
 vi.mock("@chatbotx.io/filesystem", () => ({
-  uploadMultipleFiles: vi.fn(),
+  uploadMultipleFiles: mockUploadMultipleFiles,
 }))
 
 vi.mock("@chatbotx.io/partysocket-config", () => ({
@@ -118,6 +124,7 @@ const contactInbox = {
   id: "ci-1",
   inboxId: "inbox-1",
   contactId: "contact-1",
+  channel: "telegram",
 }
 
 describe("createMessage", () => {
@@ -136,8 +143,24 @@ describe("createMessage", () => {
     )
     mockCreateMessageRepository.mockResolvedValue({
       create: mockRepositoryCreate,
-      createWithAttachments: vi.fn(),
+      createWithAttachments: mockRepositoryCreateWithAttachments,
     })
+    mockRepositoryCreateWithAttachments.mockImplementation(
+      (input, attachments) =>
+        Promise.resolve({
+          id: "msg-1",
+          ...input,
+          sourceId: null,
+          updatedAt: input.createdAt,
+          attachments: attachments.map(
+            (attachment: Record<string, unknown>, index: number) => ({
+              id: `attachment-${index + 1}`,
+              ...attachment,
+            }),
+          ),
+        }),
+    )
+    mockUploadMultipleFiles.mockResolvedValue([])
     mockChatQueueAdd.mockResolvedValue(undefined)
   })
 
@@ -182,5 +205,145 @@ describe("createMessage", () => {
         lastMessageAt: messageInput.createdAt,
       },
     })
+  })
+
+  test("persists canonical Telegram options with fallback text, attachments, captions, and reply metadata", async () => {
+    const file = new File(["image"], "photo.png", { type: "image/png" })
+    const replyCreatedAt = new Date("2026-08-18T10:00:00.000Z")
+    const parsedInput = createMessageRequest.parse({
+      text: "Fallback caption",
+      files: [file],
+      clientId: "1001",
+      replyToMessageId: "reply-1",
+      replyToMessageCreatedAt: replyCreatedAt,
+      telegram: {
+        html: "<b>Fallback caption</b>",
+        caption: {
+          html: "<i>Formatted caption</i>",
+          hasSpoiler: true,
+          showCaptionAboveMedia: true,
+        },
+        linkPreviewOptions: {
+          url: "https://example.com/article",
+          preferSmallMedia: true,
+        },
+      },
+    })
+    mockUploadMultipleFiles.mockResolvedValue([
+      {
+        name: "photo.png",
+        mimeType: "image/png",
+        originPath: "uploads/photo.png",
+        size: file.size,
+      },
+    ])
+
+    const result = await createMessage({
+      conversation: conversation as never,
+      contactInbox: contactInbox as never,
+      parsedInput,
+      user: { id: "user-1" } as never,
+    })
+
+    const canonicalAttributes = {
+      telegram: parsedInput.telegram,
+    }
+    expect(mockRepositoryCreateWithAttachments).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: "Fallback caption",
+        contentAttributes: canonicalAttributes,
+        parentId: "reply-1",
+        type: "comment",
+      }),
+      [
+        expect.objectContaining({
+          name: "photo.png",
+          originPath: "uploads/photo.png",
+          workspaceId: "ws-1",
+          conversationId: "conv-1",
+        }),
+      ],
+    )
+    expect(result).toEqual(
+      expect.objectContaining({
+        text: "Fallback caption",
+        contentAttributes: canonicalAttributes,
+        parentId: "reply-1",
+        attachments: [
+          expect.objectContaining({
+            name: "photo.png",
+            url: "https://storage.example.com/uploads/photo.png",
+          }),
+        ],
+      }),
+    )
+
+    const sendChannelCall = mockChatQueueAdd.mock.calls.find(
+      ([action]) => action === "sendChannelMessage",
+    )
+    expect(sendChannelCall?.[1]).toEqual(
+      expect.objectContaining({
+        data: expect.objectContaining({
+          message: expect.objectContaining({
+            clientId: "1001",
+            contentAttributes: canonicalAttributes,
+            parentId: "reply-1",
+            parentCreatedAt: replyCreatedAt,
+          }),
+        }),
+      }),
+    )
+  })
+
+  test("discards forged Telegram options for a non-Telegram destination without changing the legacy result", async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date("2026-08-18T12:00:00.000Z"))
+
+    try {
+      const whatsappContactInbox = {
+        ...contactInbox,
+        channel: "whatsapp",
+      }
+      const legacyResult = await createMessage({
+        conversation: conversation as never,
+        contactInbox: whatsappContactInbox as never,
+        parsedInput: {
+          text: "Legacy plain message",
+          clientId: "client-legacy",
+          replyToMessageId: "reply-legacy",
+          replyToMessageCreatedAt: new Date("2026-08-18T11:00:00.000Z"),
+        },
+        user: { id: "user-1" } as never,
+      })
+
+      const forgedResult = await createMessage({
+        conversation: conversation as never,
+        contactInbox: whatsappContactInbox as never,
+        parsedInput: {
+          text: "Legacy plain message",
+          clientId: "client-legacy",
+          replyToMessageId: "reply-legacy",
+          replyToMessageCreatedAt: new Date("2026-08-18T11:00:00.000Z"),
+          telegram: { html: "<b>Forged formatting</b>" },
+          channel: "telegram",
+          contentAttributes: { attackerControlled: true },
+        } as never,
+        user: { id: "user-1" } as never,
+      })
+
+      expect(forgedResult).toEqual(legacyResult)
+      expect(mockRepositoryCreate.mock.calls[1]?.[0]).toEqual(
+        mockRepositoryCreate.mock.calls[0]?.[0],
+      )
+      expect(mockRepositoryCreate.mock.calls[1]?.[0]).toEqual(
+        expect.objectContaining({
+          contentAttributes: null,
+          parentId: "reply-legacy",
+          text: "Legacy plain message",
+        }),
+      )
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

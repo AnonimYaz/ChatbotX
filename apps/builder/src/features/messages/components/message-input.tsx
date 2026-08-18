@@ -46,7 +46,11 @@ import { QuickRepliesPopover } from "@/features/saved-replies/quick-replies-popo
 import { authClient } from "@/lib/auth/auth-client"
 import { useChatStore } from "../../chat/store/chat-store-provider"
 import { createMessageAction } from "../actions/create-message.action"
-import { createMessageRequest } from "../schema/mutation"
+import {
+  type CreateMessageRequest,
+  createMessageRequest,
+  resolveManualMessageContentAttributes,
+} from "../schema/mutation"
 import { FileUploadPreview } from "./file-upload"
 import { InputMenu } from "./input-menu"
 
@@ -132,32 +136,46 @@ export const MessageInput = () => {
       {
         actionProps: {
           onExecute: ({ input }: { input: unknown }) => {
-            // try to push raw message to store
             if (
               typeof input === "object" &&
               input !== null &&
               "text" in input &&
+              typeof input.text === "string" &&
               input.text
             ) {
-              const typedInput = input as { text: string; clientId: string }
+              const typedInput = input as Extract<
+                CreateMessageRequest,
+                { text: string }
+              >
+              const contactInbox = typedInput.inboxId
+                ? conversation?.contactInboxes.find(
+                    (item) => item.inboxId === typedInput.inboxId,
+                  )
+                : conversation?.contactInboxes[0]
+              const timestamp = new Date()
+              const parentId = typedInput.replyToMessageId ?? null
+
               appendMessage({
                 text: typedInput.text,
                 id: createId(),
-                createdAt: new Date(),
-                updatedAt: new Date(),
+                createdAt: timestamp,
+                updatedAt: timestamp,
                 workspaceId: conversation?.workspaceId ?? "",
                 sourceId: null,
-                contactInboxId: "",
+                contactInboxId: contactInbox?.id ?? "",
                 conversationId: conversation?.id ?? "",
-                contentAttributes: null,
+                contentAttributes: resolveManualMessageContentAttributes({
+                  channel: contactInbox?.channel,
+                  telegram: typedInput.telegram,
+                }),
                 messageType: "outgoing",
                 contentType: "text",
                 senderType: "user",
                 senderId: session?.data?.user.id ?? null,
                 clientId: typedInput.clientId,
                 deletedAt: null,
-                type: "message",
-                parentId: null,
+                type: parentId ? "comment" : "message",
+                parentId,
                 attributes: null,
                 sendError: null,
               })
@@ -183,6 +201,7 @@ export const MessageInput = () => {
             clientId: createId(),
             replyToMessageId: undefined,
             replyToMessageCreatedAt: undefined,
+            telegram: undefined,
           },
         },
         errorMapProps: {},

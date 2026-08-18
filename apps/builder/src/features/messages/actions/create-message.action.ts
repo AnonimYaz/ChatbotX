@@ -27,6 +27,7 @@ import { workspaceActionClient } from "@/lib/safe-action"
 import {
   type CreateMessageRequest,
   createMessageRequest,
+  resolveManualMessageContentAttributes,
 } from "../schema/mutation"
 
 export const createMessageAction = workspaceActionClient
@@ -122,7 +123,10 @@ export const createMessage = async (props: {
       ? ("comment" as const)
       : ("message" as const),
     parentId,
-    contentAttributes: null,
+    contentAttributes: resolveManualMessageContentAttributes({
+      channel: contactInbox.channel,
+      telegram: parsedInput.telegram,
+    }),
   }
 
   const attachmentInputs = uploadedFiles.map((file) => ({

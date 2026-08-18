@@ -1,8 +1,24 @@
 import { channelTypes } from "@chatbotx.io/database/partials"
+import {
+  type TelegramMessageOptions,
+  telegramMessageOptionsSchema,
+} from "@chatbotx.io/flow-config"
 import { zodBigintAsString } from "@chatbotx.io/utils"
 import { z } from "zod"
 
 const MAX_FILE_SIZE = 5 * 1000 * 1000
+const manualTelegramMessageOptionsSchema = telegramMessageOptionsSchema.strict()
+
+const createMessageMetadataShape = {
+  inboxId: zodBigintAsString().optional().meta({
+    description:
+      "ID of the channel to send the message on. null to send message on the last interacted channel (if any).",
+  }),
+  clientId: zodBigintAsString().optional(),
+  replyToMessageId: z.string().optional(),
+  replyToMessageCreatedAt: z.coerce.date().optional(),
+  telegram: manualTelegramMessageOptionsSchema.optional(),
+}
 
 export const createMessageRequest = z
   .union([
@@ -15,9 +31,11 @@ export const createMessageRequest = z
           }),
         )
         .min(1),
+      ...createMessageMetadataShape,
     }),
     z.object({
       text: z.string().trim().min(1).max(1000),
+      ...createMessageMetadataShape,
     }),
     z.object({
       files: z
@@ -27,6 +45,7 @@ export const createMessageRequest = z
           }),
         )
         .min(1),
+      ...createMessageMetadataShape,
     }),
     // z.object({
     //   fileUrl: z.url(),
@@ -34,20 +53,58 @@ export const createMessageRequest = z
     z.object({
       flowId: zodBigintAsString(),
       nodeId: zodBigintAsString().optional(),
+      ...createMessageMetadataShape,
     }),
   ])
-  .and(
-    z.object({
-      inboxId: zodBigintAsString().optional().meta({
-        description:
-          "ID of the channel to send the message on. null to send message on the last interacted channel (if any).",
-      }),
-      clientId: zodBigintAsString().optional(),
-      replyToMessageId: z.string().optional(),
-      replyToMessageCreatedAt: z.coerce.date().optional(),
-    }),
-  )
+  .superRefine((request, ctx) => {
+    if (request.telegram === undefined) {
+      return
+    }
+
+    if ("flowId" in request) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Telegram options are not supported for flow messages",
+        path: ["telegram"],
+      })
+      return
+    }
+
+    const caption = request.telegram.caption
+    const hasFormattedSource =
+      request.telegram.html !== undefined ||
+      request.telegram.entities !== undefined ||
+      request.telegram.richMessage !== undefined ||
+      request.telegram.draftSequence !== undefined ||
+      caption?.html !== undefined ||
+      caption?.text !== undefined ||
+      caption?.entities !== undefined
+
+    if (hasFormattedSource && !("text" in request)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Telegram formatted messages require plain fallback text",
+        path: ["text"],
+      })
+    }
+  })
 export type CreateMessageRequest = z.infer<typeof createMessageRequest>
+
+export const resolveManualMessageContentAttributes = (props: {
+  channel?: string | null
+  telegram?: TelegramMessageOptions
+}): { telegram: TelegramMessageOptions } | null => {
+  if (
+    props.channel !== channelTypes.enum.telegram ||
+    props.telegram === undefined
+  ) {
+    return null
+  }
+
+  return {
+    telegram: manualTelegramMessageOptionsSchema.parse(props.telegram),
+  }
+}
 
 export const createWebchatMessageRequest = z
   .union([
