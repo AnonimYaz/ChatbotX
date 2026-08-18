@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest"
 import {
+  TELEGRAM_RICH_MESSAGE_MAX_BLOCKS,
+  TELEGRAM_RICH_MESSAGE_MAX_MEDIA,
+  TELEGRAM_RICH_MESSAGE_MAX_MEDIA_ID_LENGTH,
+  TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH,
+  TELEGRAM_RICH_MESSAGE_MAX_TABLE_COLUMNS,
+  TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS,
   telegramMessageBlockSchema,
   telegramMessageEntitySchema,
   telegramMessageEntityTypes,
   telegramMessageOptionsSchema,
+  telegramRichBlockTypes,
+  telegramRichDraftMessageSchema,
   telegramRichMessageSchema,
   telegramUserSchema,
   validateTelegramEntityRanges,
@@ -33,6 +41,43 @@ const entityCases = [
 ] as const
 
 const boldEntity = { type: "bold" as const, offset: 0, length: 2 }
+
+const paragraphBlock = (text: unknown = "Hello") => ({
+  type: "paragraph" as const,
+  text,
+})
+
+const detailsBlock = (blocks: unknown[]) => ({
+  type: "details" as const,
+  summary: "S",
+  blocks,
+})
+
+const nestedDetailsBlock = (depth: number): unknown => {
+  let block: unknown = paragraphBlock()
+
+  for (let level = 1; level < depth; level += 1) {
+    block = detailsBlock([block])
+  }
+
+  return block
+}
+
+const paragraphWithRichTextDepth = (depth: number) => {
+  let text: unknown = "Hello"
+
+  for (let level = 1; level < depth; level += 1) {
+    text = { type: "bold", text }
+  }
+
+  return paragraphBlock(text)
+}
+
+const mediaItem = (
+  id: string,
+  type = "photo",
+  media = "https://example.com/photo.jpg",
+) => ({ id, media: { type, media } })
 
 describe("Telegram rich-formatting contracts", () => {
   it("accepts every supported entity type", () => {
@@ -425,7 +470,7 @@ describe("Telegram rich-formatting contracts", () => {
   })
 
   it("requires exactly one rich-message representation", () => {
-    const blocks = [{ text: "Hello", entities: [boldEntity] }]
+    const blocks = [paragraphBlock()]
     for (const value of [
       { html: "<b>Hello</b>" },
       { markdown: "**Hello**" },
@@ -449,5 +494,345 @@ describe("Telegram rich-formatting contracts", () => {
         entities: [boldEntity],
       }).success,
     ).toBe(false)
+  })
+})
+
+describe("Telegram Rich Message limits and draft contracts", () => {
+  it("publishes the Rich Message limits", () => {
+    expect({
+      blocks: TELEGRAM_RICH_MESSAGE_MAX_BLOCKS,
+      media: TELEGRAM_RICH_MESSAGE_MAX_MEDIA,
+      mediaIdLength: TELEGRAM_RICH_MESSAGE_MAX_MEDIA_ID_LENGTH,
+      nestingDepth: TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH,
+      tableColumns: TELEGRAM_RICH_MESSAGE_MAX_TABLE_COLUMNS,
+      textCodePoints: TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS,
+    }).toEqual({
+      blocks: 500,
+      media: 50,
+      mediaIdLength: 64,
+      nestingDepth: 16,
+      tableColumns: 20,
+      textCodePoints: 32_768,
+    })
+  })
+
+  it("publishes exactly the official Rich Message block discriminators", () => {
+    expect(telegramRichBlockTypes.options).toEqual([
+      "paragraph",
+      "heading",
+      "pre",
+      "footer",
+      "divider",
+      "mathematical_expression",
+      "anchor",
+      "list",
+      "blockquote",
+      "pullquote",
+      "collage",
+      "slideshow",
+      "table",
+      "details",
+      "map",
+      "animation",
+      "audio",
+      "photo",
+      "video",
+      "voice_note",
+      "thinking",
+    ])
+  })
+
+  it("rejects an unknown block discriminator", () => {
+    const value = { blocks: [{ type: "unknown", text: "Hello" }] }
+
+    expect(telegramRichMessageSchema.safeParse(value).success).toBe(false)
+    expect(telegramRichDraftMessageSchema.safeParse(value).success).toBe(false)
+  })
+
+  it("counts HTML length in Unicode code points", () => {
+    const atLimit = "😀".repeat(TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS)
+
+    expect(telegramRichMessageSchema.safeParse({ html: atLimit }).success).toBe(
+      true,
+    )
+    expect(
+      telegramRichMessageSchema.safeParse({ html: `${atLimit}😀` }).success,
+    ).toBe(false)
+  })
+
+  it("counts textual block leaves in Unicode code points", () => {
+    const atLimit = "😀".repeat(TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS)
+
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [paragraphBlock(atLimit)],
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [paragraphBlock(`${atLimit}😀`)],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("accepts 500 top-level blocks and rejects 501", () => {
+    const atLimit = Array.from(
+      { length: TELEGRAM_RICH_MESSAGE_MAX_BLOCKS },
+      () => paragraphBlock(),
+    )
+
+    expect(
+      telegramRichMessageSchema.safeParse({ blocks: atLimit }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [...atLimit, paragraphBlock()],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("counts list items and their nested blocks toward the recursive block limit", () => {
+    const atLimitItemCount = 249
+    const overLimitItemCount = 250
+    const listBlock = (itemCount: number) => ({
+      type: "list",
+      items: Array.from({ length: itemCount }, () => ({
+        blocks: [{ type: "divider" }],
+      })),
+    })
+    const atLimit = {
+      blocks: [listBlock(atLimitItemCount), { type: "divider" }],
+    }
+    const overLimit = {
+      blocks: [listBlock(overLimitItemCount)],
+    }
+
+    expect(1 + atLimitItemCount + atLimitItemCount + 1).toBe(
+      TELEGRAM_RICH_MESSAGE_MAX_BLOCKS,
+    )
+    expect(1 + overLimitItemCount + overLimitItemCount).toBe(
+      TELEGRAM_RICH_MESSAGE_MAX_BLOCKS + 1,
+    )
+    expect(telegramRichMessageSchema.safeParse(atLimit).success).toBe(true)
+    expect(telegramRichMessageSchema.safeParse(overLimit).success).toBe(false)
+  })
+
+  it("counts table rows toward the recursive block limit", () => {
+    const atLimitRowCount = 499
+    const overLimitRowCount = 500
+    const tableBlock = (rowCount: number) => ({
+      type: "table",
+      cells: Array.from({ length: rowCount }, () => [{ text: "Cell" }]),
+    })
+
+    expect(1 + atLimitRowCount).toBe(TELEGRAM_RICH_MESSAGE_MAX_BLOCKS)
+    expect(1 + overLimitRowCount).toBe(TELEGRAM_RICH_MESSAGE_MAX_BLOCKS + 1)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [tableBlock(atLimitRowCount)],
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [tableBlock(overLimitRowCount)],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("accepts block nesting depth 16 and rejects depth 17", () => {
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [nestedDetailsBlock(TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH)],
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [
+          nestedDetailsBlock(TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH + 1),
+        ],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("combines paragraph and RichText wrapper nesting in the depth limit", () => {
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [
+          paragraphWithRichTextDepth(TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH),
+        ],
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [
+          paragraphWithRichTextDepth(
+            TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH + 1,
+          ),
+        ],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("accepts 20 table columns and rejects 21", () => {
+    const atLimit = Array.from(
+      { length: TELEGRAM_RICH_MESSAGE_MAX_TABLE_COLUMNS },
+      (_, index) => ({ text: `Cell ${index}` }),
+    )
+
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [{ type: "table", cells: [atLimit] }],
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [
+          { type: "table", cells: [[...atLimit, { text: "Overflow" }]] },
+        ],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("accepts 50 media items and rejects 51", () => {
+    const atLimit = Array.from(
+      { length: TELEGRAM_RICH_MESSAGE_MAX_MEDIA },
+      (_, index) => mediaItem(`media_${index}`),
+    )
+
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [paragraphBlock()],
+        media: atLimit,
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [paragraphBlock()],
+        media: [...atLimit, mediaItem("overflow")],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("enforces media ID length and alphabet", () => {
+    for (const id of [
+      "a",
+      "A0_-".repeat(TELEGRAM_RICH_MESSAGE_MAX_MEDIA_ID_LENGTH / 4),
+    ]) {
+      expect(
+        telegramRichMessageSchema.safeParse({
+          blocks: [paragraphBlock()],
+          media: [mediaItem(id)],
+        }).success,
+        id,
+      ).toBe(true)
+    }
+
+    for (const id of [
+      "",
+      "a".repeat(TELEGRAM_RICH_MESSAGE_MAX_MEDIA_ID_LENGTH + 1),
+      "invalid.id",
+      "invalid id",
+    ]) {
+      expect(
+        telegramRichMessageSchema.safeParse({
+          blocks: [paragraphBlock()],
+          media: [mediaItem(id)],
+        }).success,
+        JSON.stringify(id),
+      ).toBe(false)
+    }
+  })
+
+  it("accepts only official media discriminators", () => {
+    for (const type of ["animation", "audio", "photo", "video", "voice_note"]) {
+      expect(
+        telegramRichMessageSchema.safeParse({
+          blocks: [paragraphBlock()],
+          media: [mediaItem("media", type)],
+        }).success,
+        type,
+      ).toBe(true)
+    }
+
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [paragraphBlock()],
+        media: [mediaItem("media", "document")],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("round-trips Rich Message flags and media", () => {
+    const value = {
+      blocks: [paragraphBlock()],
+      isRtl: true,
+      skipEntityDetection: true,
+      media: [mediaItem("photo_1")],
+    }
+
+    expect(telegramRichMessageSchema.parse(value)).toEqual(value)
+  })
+
+  it("allows thinking blocks only in drafts, including when nested", () => {
+    const cases = [
+      { blocks: [{ type: "thinking", text: "Thinking" }] },
+      {
+        blocks: [
+          detailsBlock([
+            detailsBlock([{ type: "thinking", text: "Thinking" }]),
+          ]),
+        ],
+      },
+    ]
+
+    for (const value of cases) {
+      expect(telegramRichDraftMessageSchema.safeParse(value).success).toBe(true)
+      expect(telegramRichMessageSchema.safeParse(value).success).toBe(false)
+    }
+  })
+
+  it("rejects attach media references from drafts at any depth", () => {
+    const direct = {
+      blocks: [paragraphBlock()],
+      media: [mediaItem("photo_1", "photo", "attach://photo")],
+    }
+    const nested = {
+      blocks: [
+        detailsBlock([
+          detailsBlock([
+            {
+              type: "photo",
+              photo: { type: "photo", media: "attach://photo" },
+            },
+          ]),
+        ]),
+      ],
+    }
+
+    expect(telegramRichMessageSchema.safeParse(direct).success).toBe(true)
+    expect(telegramRichDraftMessageSchema.safeParse(direct).success).toBe(false)
+    expect(telegramRichMessageSchema.safeParse(nested).success).toBe(true)
+    expect(telegramRichDraftMessageSchema.safeParse(nested).success).toBe(false)
+  })
+
+  it("keeps exactly one html, markdown, or blocks representation in drafts", () => {
+    for (const value of [
+      { html: "<b>Hello</b>" },
+      { markdown: "**Hello**" },
+      { blocks: [paragraphBlock()] },
+    ]) {
+      expect(telegramRichDraftMessageSchema.safeParse(value).success).toBe(true)
+    }
+
+    for (const value of [
+      {},
+      { html: "<b>Hello</b>", markdown: "**Hello**" },
+      { html: "<b>Hello</b>", blocks: [paragraphBlock()] },
+      { markdown: "**Hello**", blocks: [paragraphBlock()] },
+    ]) {
+      expect(telegramRichDraftMessageSchema.safeParse(value).success).toBe(
+        false,
+      )
+    }
   })
 })
