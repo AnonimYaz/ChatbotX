@@ -7,6 +7,7 @@ import {
   type IncomingMessage,
   messageTypes,
   type ReceivedMessageResult,
+  type TelegramIncomingMessageMetadata,
 } from "@chatbotx.io/sdk"
 import { createId } from "@chatbotx.io/utils"
 import { getTelegramFileUrl } from "../../apis/bot"
@@ -14,6 +15,7 @@ import { TelegramException } from "../../exception"
 import { logger } from "../../lib/logger"
 import type {
   TelegramAuthValue,
+  TelegramIncomingRichMessage,
   TelegramMessage,
   TelegramPhotoSize,
   TelegramUpdate,
@@ -44,6 +46,149 @@ export const receiveMessage = async ({
   return await getMessageResult(ctx, update.message)
 }
 
+const asRecord = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+
+const flattenRichText = (value: unknown): string => {
+  const parts: string[] = []
+  const stack: unknown[] = [value]
+  let visited = 0
+
+  while (stack.length > 0 && visited < 20_000) {
+    visited += 1
+    const item = stack.pop()
+    if (typeof item === "string") {
+      parts.push(item)
+      continue
+    }
+    if (Array.isArray(item)) {
+      for (let index = item.length - 1; index >= 0; index -= 1) {
+        stack.push(item[index])
+      }
+      continue
+    }
+    const record = asRecord(item)
+    if (!record) {
+      continue
+    }
+    if (
+      record.type === "custom_emoji" &&
+      typeof record.alternativeText === "string"
+    ) {
+      parts.push(record.alternativeText)
+    } else if (record.text !== undefined) {
+      stack.push(record.text)
+    }
+  }
+
+  return parts.join("")
+}
+
+const getRichMessagePlainText = (
+  richMessage: TelegramIncomingRichMessage,
+): string => {
+  if (typeof richMessage.markdown === "string") {
+    return richMessage.markdown
+  }
+  if (typeof richMessage.html === "string") {
+    return richMessage.html
+  }
+
+  const lines: string[] = []
+  const blocks = Array.isArray(richMessage.blocks) ? richMessage.blocks : []
+  const stack: unknown[] = [...blocks].reverse()
+  let visited = 0
+  const append = (value: unknown) => {
+    const text = flattenRichText(value).trim()
+    if (text) {
+      lines.push(text)
+    }
+  }
+
+  while (stack.length > 0 && visited < 20_000) {
+    visited += 1
+    const block = asRecord(stack.pop())
+    if (!block) {
+      continue
+    }
+
+    if (block.type === "mathematical_expression") {
+      append(block.expression)
+    } else if (block.type === "details") {
+      append(block.summary)
+    } else if (block.type === "table") {
+      append(block.caption)
+      if (Array.isArray(block.cells)) {
+        for (const row of block.cells) {
+          if (!Array.isArray(row)) {
+            continue
+          }
+          for (const cell of row) {
+            append(asRecord(cell)?.text)
+          }
+        }
+      }
+    } else if (
+      ["animation", "audio", "photo", "video", "voice_note"].includes(
+        String(block.type),
+      )
+    ) {
+      const caption = asRecord(block.caption)
+      append(caption?.text ?? block.caption)
+      append(caption?.credit)
+    } else {
+      append(block.text)
+    }
+
+    if (Array.isArray(block.blocks)) {
+      for (let index = block.blocks.length - 1; index >= 0; index -= 1) {
+        stack.push(block.blocks[index])
+      }
+    }
+  }
+
+  return lines.join("\n")
+}
+
+const getTelegramMetadata = (
+  message: TelegramMessage,
+): TelegramIncomingMessageMetadata | undefined => {
+  const hasMetadata =
+    message.entities !== undefined ||
+    message.caption_entities !== undefined ||
+    message.effect_id !== undefined ||
+    message.has_media_spoiler !== undefined ||
+    message.rich_message !== undefined
+  if (!hasMetadata) {
+    return
+  }
+
+  const metadata: TelegramIncomingMessageMetadata = {
+    chatType: message.chat.type,
+  }
+  if (message.entities !== undefined) {
+    metadata.entities = message.entities
+  }
+  if (message.effect_id !== undefined) {
+    metadata.messageEffectId = message.effect_id
+  }
+  if (message.has_media_spoiler !== undefined) {
+    metadata.hasMediaSpoiler = message.has_media_spoiler
+  }
+  if (message.caption_entities !== undefined && message.caption !== undefined) {
+    metadata.caption = {
+      text: message.caption,
+      entities: message.caption_entities,
+    }
+  }
+  if (message.rich_message !== undefined) {
+    metadata.richMessage = message.rich_message
+  }
+  return metadata
+}
+
 const getMessageResult = async (
   ctx: Context<TelegramAuthValue>,
   message: TelegramMessage,
@@ -51,13 +196,22 @@ const getMessageResult = async (
   const contactId = String(message.from?.id ?? message.chat.id)
 
   const attachments = await getMessageAttachments(ctx, message)
+  const telegramMetadata = getTelegramMetadata(message)
 
   const incomingMessage: IncomingMessage = {
     sourceId: String(message.message_id),
     messageType: messageTypes.enum.incoming,
-    text: message.text ?? message.caption,
+    text:
+      message.text ??
+      message.caption ??
+      (message.rich_message
+        ? getRichMessagePlainText(message.rich_message)
+        : undefined),
     contentType: contentTypes.enum.text,
     attachments,
+    ...(telegramMetadata
+      ? { contentAttributes: { telegram: telegramMetadata } }
+      : {}),
   }
 
   const contact: IncomingContact = {

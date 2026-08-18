@@ -1,6 +1,9 @@
 import type {
   ButtonPayload,
   TelegramButtonAppearance,
+  TelegramInputRichBlock,
+  TelegramInputRichMessageMedia,
+  TelegramMessageEntity,
   TelegramMessageOptions,
 } from "@chatbotx.io/flow-config"
 import { z } from "zod"
@@ -34,8 +37,29 @@ export type OutgoingContact = {
   personaId?: string | null
 }
 
+export type TelegramIncomingRichMessage = {
+  isRtl?: boolean
+  skipEntityDetection?: boolean
+  media?: TelegramInputRichMessageMedia[]
+  html?: string
+  markdown?: string
+  blocks?: TelegramInputRichBlock[]
+}
+
+export type TelegramIncomingMessageMetadata = {
+  chatType: string
+  messageEffectId?: string
+  hasMediaSpoiler?: boolean
+  entities?: TelegramMessageEntity[]
+  caption?: {
+    text: string
+    entities: TelegramMessageEntity[]
+  }
+  richMessage?: TelegramIncomingRichMessage
+}
+
 export type TelegramMessageContentAttributes = {
-  telegram?: TelegramMessageOptions
+  telegram?: TelegramMessageOptions | TelegramIncomingMessageMetadata
 }
 
 export type OutgoingMessage = {
