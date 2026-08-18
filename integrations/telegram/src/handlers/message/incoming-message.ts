@@ -281,6 +281,9 @@ const getMessageAttachments = async (
   message: TelegramMessage,
 ): Promise<IncomingAttachment[]> => {
   const attachments: IncomingAttachment[] = []
+  if (!ctx.uploader) {
+    return attachments
+  }
   const sources: TelegramAttachmentSource[] = []
 
   if (message.photo) {
@@ -375,6 +378,28 @@ type TelegramAttachmentSource = {
 const TELEGRAM_MAX_INCOMING_ATTACHMENTS = 10
 const TELEGRAM_MAX_INCOMING_FILE_BYTES = 20 * 1024 * 1024
 const TELEGRAM_MAX_INCOMING_ATTACHMENT_BYTES = 50 * 1024 * 1024
+export const TELEGRAM_INCOMING_FILE_DEADLINE_MS = 15_000
+
+const waitForTelegramDownload = <T>(
+  operation: Promise<T>,
+  signal: AbortSignal,
+): Promise<T> =>
+  new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new Error("Telegram attachment download deadline exceeded"))
+    }
+    signal.addEventListener("abort", onAbort, { once: true })
+    Promise.resolve(operation).then(
+      (value) => {
+        signal.removeEventListener("abort", onAbort)
+        resolve(value)
+      },
+      (error: unknown) => {
+        signal.removeEventListener("abort", onAbort)
+        reject(error)
+      },
+    )
+  })
 
 const telegramRichMediaTypes = new Set<TelegramRichMediaType>([
   "animation",
@@ -513,8 +538,8 @@ const downloadAndUploadFile = async (
 }> => {
   let consumedBytes = 0
   try {
-    const fileUrl = await getTelegramFileUrl(ctx.auth, fileId)
-    if (!fileUrl) {
+    const uploader = ctx.uploader
+    if (!uploader) {
       return {
         attachment: null,
         aggregateLimitExceeded: false,
@@ -522,16 +547,8 @@ const downloadAndUploadFile = async (
       }
     }
 
-    const response = await fetch(fileUrl)
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined)
-      return {
-        attachment: null,
-        aggregateLimitExceeded: false,
-        consumedBytes,
-      }
-    }
-    if (!response.body) {
+    const fileUrl = await getTelegramFileUrl(ctx.auth, fileId)
+    if (!fileUrl) {
       return {
         attachment: null,
         aggregateLimitExceeded: false,
@@ -543,52 +560,104 @@ const downloadAndUploadFile = async (
       TELEGRAM_MAX_INCOMING_FILE_BYTES,
       remainingAggregateBytes,
     )
-    const contentLengthHeader = response.headers.get("content-length")
-    const contentLength = contentLengthHeader
-      ? Number(contentLengthHeader)
-      : undefined
-    if (
-      contentLength !== undefined &&
-      Number.isSafeInteger(contentLength) &&
-      contentLength >= 0 &&
-      contentLength > maximumBytes
-    ) {
-      await response.body.cancel().catch(() => undefined)
+    const controller = new AbortController()
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined
+    let readerFinished = false
+    let readerCancelled = false
+    const cancelReader = () => {
+      if (!reader || readerFinished || readerCancelled) {
+        return
+      }
+      readerCancelled = true
+      reader.cancel().catch(() => undefined)
+    }
+    const deadlineTimer = setTimeout(() => {
+      controller.abort()
+    }, TELEGRAM_INCOMING_FILE_DEADLINE_MS)
+    let bytes: Buffer | undefined
+    let byteLength = 0
+
+    try {
+      const response = await waitForTelegramDownload(
+        fetch(fileUrl, { signal: controller.signal }),
+        controller.signal,
+      )
+      if (!response.ok) {
+        response.body?.cancel().catch(() => undefined)
+        return {
+          attachment: null,
+          aggregateLimitExceeded: false,
+          consumedBytes,
+        }
+      }
+      if (!response.body) {
+        return {
+          attachment: null,
+          aggregateLimitExceeded: false,
+          consumedBytes,
+        }
+      }
+
+      const contentLengthHeader = response.headers.get("content-length")
+      const contentLength = contentLengthHeader
+        ? Number(contentLengthHeader)
+        : undefined
+      if (
+        contentLength !== undefined &&
+        Number.isSafeInteger(contentLength) &&
+        contentLength >= 0 &&
+        contentLength > maximumBytes
+      ) {
+        response.body.cancel().catch(() => undefined)
+        return {
+          attachment: null,
+          aggregateLimitExceeded: false,
+          consumedBytes,
+        }
+      }
+
+      reader = response.body.getReader()
+      const chunks: Uint8Array[] = []
+      while (true) {
+        const { done, value } = await waitForTelegramDownload(
+          reader.read(),
+          controller.signal,
+        )
+        if (done) {
+          readerFinished = true
+          break
+        }
+        if (byteLength + value.byteLength > maximumBytes) {
+          consumedBytes = byteLength + value.byteLength
+          cancelReader()
+          return {
+            attachment: null,
+            aggregateLimitExceeded:
+              remainingAggregateBytes < TELEGRAM_MAX_INCOMING_FILE_BYTES &&
+              byteLength + value.byteLength > remainingAggregateBytes,
+            consumedBytes,
+          }
+        }
+        chunks.push(value)
+        byteLength += value.byteLength
+        consumedBytes = byteLength
+      }
+      bytes = Buffer.concat(chunks, byteLength)
+    } finally {
+      clearTimeout(deadlineTimer)
+      cancelReader()
+    }
+
+    if (!bytes) {
       return {
         attachment: null,
         aggregateLimitExceeded: false,
         consumedBytes,
       }
     }
-
-    const reader = response.body.getReader()
-    const chunks: Uint8Array[] = []
-    let byteLength = 0
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) {
-        break
-      }
-      if (byteLength + value.byteLength > maximumBytes) {
-        consumedBytes = byteLength + value.byteLength
-        await reader.cancel().catch(() => undefined)
-        return {
-          attachment: null,
-          aggregateLimitExceeded:
-            remainingAggregateBytes < TELEGRAM_MAX_INCOMING_FILE_BYTES &&
-            byteLength + value.byteLength > remainingAggregateBytes,
-          consumedBytes,
-        }
-      }
-      chunks.push(value)
-      byteLength += value.byteLength
-      consumedBytes = byteLength
-    }
-
-    const bytes = Buffer.concat(chunks, byteLength)
     const originPath = `${ctx.storagePrefix}/${createId()}`
 
-    await ctx.uploader?.putObject(originPath, bytes, {
+    await uploader.putObject(originPath, bytes, {
       ACL: "public-read",
       ContentType: mimeType,
     })

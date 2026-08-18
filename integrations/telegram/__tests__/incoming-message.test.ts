@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest"
-import { receiveMessage } from "../src/handlers/message/incoming-message"
+import {
+  receiveMessage,
+  TELEGRAM_INCOMING_FILE_DEADLINE_MS,
+} from "../src/handlers/message/incoming-message"
 
 const mocks = vi.hoisted(() => ({
   getTelegramFileUrl: vi.fn(),
@@ -53,6 +56,8 @@ describe("receiveMessage", () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    vi.clearAllTimers()
+    vi.useRealTimers()
   })
 
   test("stores locale from message sender language_code", async () => {
@@ -279,6 +284,7 @@ describe("receiveMessage", () => {
     )
     expect(fetchMock).toHaveBeenCalledWith(
       "https://cdn.example.com/telegram/photo.jpg",
+      { signal: expect.any(AbortSignal) },
     )
     expect(putObject).toHaveBeenCalledWith(
       expect.stringMatching(telegramIncomingPathPattern),
@@ -612,7 +618,8 @@ describe("receiveMessage", () => {
     expect(result.message?.attachments).toEqual([])
   })
 
-  test("stops at the aggregate buffered-byte limit without fetching later files", async () => {
+  test("counts a timed-out body's consumed chunk and stops at the aggregate limit", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     const putObject = vi.fn()
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
@@ -630,7 +637,6 @@ describe("receiveMessage", () => {
           new ReadableStream({
             start(controller) {
               controller.enqueue(new Uint8Array(10 * 1024 * 1024))
-              controller.enqueue(Uint8Array.of(1))
             },
             cancel,
           }),
@@ -640,7 +646,7 @@ describe("receiveMessage", () => {
     })
     vi.stubGlobal("fetch", fetchMock)
 
-    const result = await receiveAttachmentMessage(attachmentCtx, {
+    const resultPromise = receiveAttachmentMessage(attachmentCtx, {
       rich_message: {
         blocks: [{ type: "divider" }],
         media: ["first", "second", "third", "fourth"].map((fileId) => ({
@@ -649,6 +655,9 @@ describe("receiveMessage", () => {
         })),
       },
     })
+
+    await vi.advanceTimersByTimeAsync(TELEGRAM_INCOMING_FILE_DEADLINE_MS)
+    const result = await resultPromise
 
     expect(cancel).toHaveBeenCalledTimes(1)
     expect(
@@ -659,8 +668,58 @@ describe("receiveMessage", () => {
     expect(result.message?.attachments).toHaveLength(2)
   })
 
-  test("continues after a zero-byte header rejection within the remaining aggregate budget", async () => {
-    const cancel = vi.fn()
+  test("returns at the deadline when cancelling a stalled reader never settles", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    const putObject = vi.fn()
+    const attachmentCtx = {
+      auth: { secretText: "telegram-token" },
+      storagePrefix: "telegram/incoming",
+      uploader: { putObject },
+    } as never
+    mocks.getTelegramFileUrl.mockResolvedValue(
+      "https://telegram-files.example/stalled-reader",
+    )
+    const cancel = vi.fn(() => new Promise<void>(() => undefined))
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(Uint8Array.of(1, 2, 3))
+              },
+              cancel,
+            }),
+          ),
+      ),
+    )
+
+    const resultPromise = receiveAttachmentMessage(attachmentCtx, {
+      document: {
+        file_id: "stalled-reader",
+        file_unique_id: "stalled-reader-unique",
+      },
+    })
+
+    let result: Awaited<typeof resultPromise> | undefined
+    let settled = false
+    resultPromise.then((value) => {
+      result = value
+      settled = true
+    })
+
+    await vi.advanceTimersByTimeAsync(TELEGRAM_INCOMING_FILE_DEADLINE_MS)
+    await vi.advanceTimersByTimeAsync(0)
+
+    expect(cancel).toHaveBeenCalledTimes(1)
+    expect(settled).toBe(true)
+    expect(result?.message?.attachments).toEqual([])
+    expect(putObject).not.toHaveBeenCalled()
+  })
+
+  test("aborts stalled response headers and continues to the next source", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
     const putObject = vi.fn()
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
@@ -670,26 +729,22 @@ describe("receiveMessage", () => {
     mocks.getTelegramFileUrl.mockImplementation(
       (_auth, fileId: string) => `https://telegram-files.example/${fileId}`,
     )
-    const twentyMiB = new Uint8Array(20 * 1024 * 1024)
-    const oneMiB = new Uint8Array(1024 * 1024)
-    const fetchMock = vi.fn((url: string) => {
-      if (url.endsWith("header-rejected")) {
-        return new Response(
-          new ReadableStream({
-            cancel,
-          }),
-          { headers: { "Content-Length": String(15 * 1024 * 1024) } },
-        )
+    let stalledSignal: AbortSignal | undefined
+    const fetchMock = vi.fn((url: string, init?: RequestInit) => {
+      if (url.endsWith("stalled")) {
+        stalledSignal = init?.signal ?? undefined
+        return new Promise<Response>((_resolve, reject) => {
+          stalledSignal?.addEventListener("abort", () => {
+            reject(new Error("synthetic aborted request"))
+          })
+        })
       }
-      const body = url.endsWith("later-valid") ? oneMiB : twentyMiB
-      return new Response(body, {
-        headers: { "Content-Length": String(body.byteLength) },
-      })
+      return new Response(Uint8Array.of(1, 2, 3))
     })
     vi.stubGlobal("fetch", fetchMock)
 
-    const fileIds = ["first", "second", "header-rejected", "later-valid"]
-    const result = await receiveAttachmentMessage(attachmentCtx, {
+    const fileIds = ["stalled", "later-valid"]
+    const resultPromise = receiveAttachmentMessage(attachmentCtx, {
       rich_message: {
         blocks: [{ type: "divider" }],
         media: fileIds.map((fileId) => ({
@@ -699,17 +754,19 @@ describe("receiveMessage", () => {
       },
     })
 
-    expect(cancel).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(TELEGRAM_INCOMING_FILE_DEADLINE_MS)
+    const result = await resultPromise
+
+    expect(stalledSignal?.aborted).toBe(true)
     expect(
       mocks.getTelegramFileUrl.mock.calls.map(([, fileId]) => fileId),
     ).toEqual(fileIds)
-    expect(fetchMock).toHaveBeenCalledTimes(4)
-    expect(putObject).toHaveBeenCalledTimes(3)
-    expect(result.message?.attachments?.map(({ size }) => size)).toEqual([
-      twentyMiB.byteLength,
-      twentyMiB.byteLength,
-      oneMiB.byteLength,
-    ])
+    expect(fetchMock).toHaveBeenCalledTimes(2)
+    expect(fetchMock.mock.calls[0]?.[1]).toEqual({
+      signal: expect.any(AbortSignal),
+    })
+    expect(putObject).toHaveBeenCalledTimes(1)
+    expect(result.message?.attachments?.map(({ size }) => size)).toEqual([3])
   })
 
   test("counts completed downloads when uploads fail and stops at the aggregate limit", async () => {
@@ -903,16 +960,9 @@ describe("receiveMessage", () => {
     ])
   })
 
-  test("does not log token-bearing Telegram file URLs on download failure", async () => {
-    const tokenBearingUrl =
-      "https://api.telegram.org/file/bot123456:secret/document.pdf"
-    mocks.getTelegramFileUrl.mockResolvedValue(tokenBearingUrl)
-    vi.stubGlobal(
-      "fetch",
-      vi
-        .fn()
-        .mockRejectedValue(new Error(`Request failed for ${tokenBearingUrl}`)),
-    )
+  test("fails closed before attachment network work when no uploader exists", async () => {
+    const fetchMock = vi.fn()
+    vi.stubGlobal("fetch", fetchMock)
 
     const result = await receiveMessage({
       ctx,
@@ -925,6 +975,7 @@ describe("receiveMessage", () => {
             message_id: 15,
             chat: { id: 100, type: "private" },
             date: 1_765_440_000,
+            caption: "attachment caption",
             document: {
               file_id: "document-file-id",
               file_unique_id: "document-unique-id",
@@ -934,6 +985,42 @@ describe("receiveMessage", () => {
         },
       },
     })
+
+    expect(mocks.getTelegramFileUrl).not.toHaveBeenCalled()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(result.message).toEqual(
+      expect.objectContaining({
+        sourceId: "15",
+        text: "attachment caption",
+        attachments: [],
+      }),
+    )
+  })
+
+  test("does not log token-bearing Telegram file URLs on download failure", async () => {
+    const tokenBearingUrl =
+      "https://api.telegram.org/file/bot123456:secret/document.pdf"
+    mocks.getTelegramFileUrl.mockResolvedValue(tokenBearingUrl)
+    vi.stubGlobal(
+      "fetch",
+      vi
+        .fn()
+        .mockRejectedValue(new Error(`Request failed for ${tokenBearingUrl}`)),
+    )
+
+    const result = await receiveAttachmentMessage(
+      {
+        auth: { secretText: "telegram-token" },
+        storagePrefix: "telegram/incoming",
+        uploader: { putObject: vi.fn() },
+      } as never,
+      {
+        document: {
+          file_id: "document-file-id",
+          file_unique_id: "document-unique-id",
+        },
+      },
+    )
 
     expect(result.message?.attachments).toEqual([])
     expect(mocks.loggerError).toHaveBeenCalled()

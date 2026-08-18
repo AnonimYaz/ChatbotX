@@ -13,12 +13,7 @@ const _legacyOutgoingAttributes: TelegramMessageContentAttributes = {
   },
 }
 
-const _legacyIncomingAttributes: TelegramMessageContentAttributes = {
-  telegram: {
-    chatType: "private",
-    hasMediaSpoiler: true,
-  },
-}
+const _legacyHtml: string | undefined = _legacyOutgoingAttributes.telegram?.html
 
 const _outgoingMessage: OutgoingMessage = {
   id: "message-1",

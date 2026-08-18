@@ -72,7 +72,7 @@ export type TelegramIncomingMessageContentAttributes = {
  * messages or `TelegramIncomingMessageContentAttributes` for inbound messages.
  */
 export type TelegramMessageContentAttributes = {
-  telegram?: TelegramMessageOptions | TelegramIncomingMessageMetadata
+  telegram?: TelegramMessageOptions
 }
 
 export type OutgoingMessage = {
