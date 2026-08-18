@@ -546,14 +546,14 @@ type TelegramRawUser = {
   last_name?: string
   username?: string
   language_code?: string
-  is_premium?: boolean
-  added_to_attachment_menu?: boolean
+  is_premium?: true
+  added_to_attachment_menu?: true
   can_join_groups?: boolean
   can_read_all_group_messages?: boolean
   supports_guest_queries?: boolean
   supports_inline_queries?: boolean
-  can_connect_to_business?: boolean
-  has_main_web_app?: boolean
+  can_connect_to_business?: true
+  has_main_web_app?: true
   has_topics_enabled?: boolean
   allows_users_to_create_topics?: boolean
   can_manage_bots?: boolean
@@ -809,7 +809,7 @@ const telegramDateTimeFormatSchema = z.string().regex(/^(?:r|w?[dD]?[tT]?)$/)
 
 const rawTelegramUserFields: Record<
   keyof TelegramRawUser,
-  { kind: "boolean" | "id" | "string"; optional: boolean }
+  { kind: "boolean" | "id" | "string" | "true"; optional: boolean }
 > = {
   id: { kind: "id", optional: false },
   is_bot: { kind: "boolean", optional: false },
@@ -817,14 +817,14 @@ const rawTelegramUserFields: Record<
   last_name: { kind: "string", optional: true },
   username: { kind: "string", optional: true },
   language_code: { kind: "string", optional: true },
-  is_premium: { kind: "boolean", optional: true },
-  added_to_attachment_menu: { kind: "boolean", optional: true },
+  is_premium: { kind: "true", optional: true },
+  added_to_attachment_menu: { kind: "true", optional: true },
   can_join_groups: { kind: "boolean", optional: true },
   can_read_all_group_messages: { kind: "boolean", optional: true },
   supports_guest_queries: { kind: "boolean", optional: true },
   supports_inline_queries: { kind: "boolean", optional: true },
-  can_connect_to_business: { kind: "boolean", optional: true },
-  has_main_web_app: { kind: "boolean", optional: true },
+  can_connect_to_business: { kind: "true", optional: true },
+  has_main_web_app: { kind: "true", optional: true },
   has_topics_enabled: { kind: "boolean", optional: true },
   allows_users_to_create_topics: { kind: "boolean", optional: true },
   can_manage_bots: { kind: "boolean", optional: true },
@@ -921,6 +921,7 @@ const canonicalizeRawTelegramUser = (
     const fieldValue = descriptor.value
     const valid =
       (field.kind === "boolean" && typeof fieldValue === "boolean") ||
+      (field.kind === "true" && fieldValue === true) ||
       (field.kind === "string" &&
         typeof fieldValue === "string" &&
         fieldValue.trim().length > 0) ||
@@ -1613,6 +1614,7 @@ const telegramRichObjectKnownKeys = new Set([
   "file_unique_id",
   "first_name",
   "has_checkbox",
+  "hashtag",
   "has_main_web_app",
   "has_spoiler",
   "has_topics_enabled",
@@ -1755,7 +1757,7 @@ const createTelegramDiscriminatorSchema = <
       }
       return z.NEVER
     }
-    return parsed.data
+    return parsed.data as z.output<Registry[keyof Registry]>
   })
 
 const telegramTrueSchema = z.literal(true)
@@ -1774,18 +1776,18 @@ const telegramLocationSchema = createTelegramExtensibleObjectSchema({
 })
 
 const telegramRawUserSchema = createTelegramExtensibleObjectSchema({
-  added_to_attachment_menu: z.boolean().optional(),
+  added_to_attachment_menu: telegramTrueSchema.optional(),
   allows_users_to_create_topics: z.boolean().optional(),
-  can_connect_to_business: z.boolean().optional(),
+  can_connect_to_business: telegramTrueSchema.optional(),
   can_join_groups: z.boolean().optional(),
   can_manage_bots: z.boolean().optional(),
   can_read_all_group_messages: z.boolean().optional(),
   first_name: nonBlankStringSchema,
-  has_main_web_app: z.boolean().optional(),
+  has_main_web_app: telegramTrueSchema.optional(),
   has_topics_enabled: z.boolean().optional(),
   id: safeIntegerSchema.positive().max(2 ** 52 - 1),
   is_bot: z.boolean(),
-  is_premium: z.boolean().optional(),
+  is_premium: telegramTrueSchema.optional(),
   language_code: nonBlankStringSchema.optional(),
   last_name: nonBlankStringSchema.optional(),
   supports_guest_queries: z.boolean().optional(),
@@ -1800,9 +1802,10 @@ const telegramRawMessageEntityBaseShape = {
 }
 const createTelegramRawMessageEntitySchema = <
   const Type extends TelegramMessageEntityType,
+  const ExtraShape extends z.ZodRawShape = Record<never, never>,
 >(
   type: Type,
-  extraShape: z.ZodRawShape = {},
+  extraShape: ExtraShape = {} as ExtraShape,
 ) =>
   createTelegramExtensibleObjectSchema({
     ...extraShape,
@@ -2005,6 +2008,7 @@ export type TelegramRichBlockTableCell = {
 
 type TelegramInputListItem<Block> = {
   blocks: Block[]
+  label: string
   has_checkbox?: true
   is_checked?: true
   value?: number
@@ -2129,9 +2133,7 @@ export type TelegramDraftInputRichBlock =
 type TelegramIncomingRecursiveBlock =
   | {
       type: "list"
-      items: (TelegramInputListItem<TelegramIncomingRichBlock> & {
-        label: string
-      })[]
+      items: TelegramInputListItem<TelegramIncomingRichBlock>[]
     }
   | {
       type: "blockquote"
@@ -2207,7 +2209,7 @@ const createTelegramRichBlockSchema = (
     blocks: z.array(childSchema),
     has_checkbox: telegramTrueSchema.optional(),
     is_checked: telegramTrueSchema.optional(),
-    ...(context === "incoming" ? { label: z.string() } : {}),
+    label: z.string(),
     type: z.enum(["a", "A", "i", "I", "1"]).optional(),
     value: safeIntegerSchema.optional(),
   })
@@ -2611,11 +2613,6 @@ const inspectTelegramRichBlocks = (
     }
 
     if (block.type === "list" && Array.isArray(block.items)) {
-      blockCount += block.items.length
-      if (blockCount > TELEGRAM_RICH_MESSAGE_MAX_BLOCKS) {
-        break
-      }
-
       for (
         let itemIndex = block.items.length - 1;
         itemIndex >= 0;
@@ -2640,11 +2637,6 @@ const inspectTelegramRichBlocks = (
     }
 
     if (block.type === "table" && Array.isArray(block.cells)) {
-      blockCount += block.cells.length
-      if (blockCount > TELEGRAM_RICH_MESSAGE_MAX_BLOCKS) {
-        break
-      }
-
       appendTelegramRichTextEntry(
         richTextEntries,
         entry.blockDepth,

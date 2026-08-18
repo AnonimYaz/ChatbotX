@@ -77,6 +77,22 @@ export const approvedUserBoundaryTextMention: TelegramRichText = {
     id: 2 ** 52 - 1,
     is_bot: false,
     first_name: "Boundary",
+    is_premium: true,
+    added_to_attachment_menu: true,
+    can_connect_to_business: true,
+    has_main_web_app: true,
+  },
+}
+
+export const invalidTrueOnlyTextMentionUser: TelegramRichText = {
+  type: "text_mention",
+  text: "Boundary user",
+  user: {
+    id: 42,
+    is_bot: false,
+    first_name: "Boundary",
+    // @ts-expect-error official True-only User fields reject false
+    is_premium: false,
   },
 }
 
@@ -284,7 +300,7 @@ export const validFinalBlocks: readonly TelegramFinalInputRichBlock[] = [
   { type: "divider" },
   { type: "mathematical_expression", expression: "x" },
   { type: "anchor", name: "top" },
-  { type: "list", items: [{ blocks: [] }] },
+  { type: "list", items: [{ blocks: [], label: "1" }] },
   { type: "blockquote", blocks: [], credit: "Ada" },
   { type: "pullquote", text: "Q", credit: "Ada" },
   { type: "collage", blocks: [], caption: { text: "C" } },
@@ -310,6 +326,36 @@ export const validDraftThinking: TelegramDraftInputRichBlock = {
   text: "Working",
 }
 
+export const invalidFinalListItemWithoutLabel: TelegramFinalInputRichBlock = {
+  type: "list",
+  items: [
+    // @ts-expect-error final list items require their canonical label
+    { blocks: [] },
+  ],
+}
+
+export const invalidDraftListItemWithoutLabel: TelegramDraftInputRichBlock = {
+  type: "list",
+  items: [
+    // @ts-expect-error draft list items require their canonical label
+    { blocks: [] },
+  ],
+}
+
+export const invalidIncomingListItemWithoutLabel: TelegramIncomingRichBlock = {
+  type: "list",
+  items: [
+    // @ts-expect-error incoming list items require their canonical label
+    { blocks: [] },
+  ],
+}
+
+export const invalidDividerHashtag: TelegramFinalInputRichBlock = {
+  type: "divider",
+  // @ts-expect-error RichText hashtag is reserved for the hashtag RichText arm
+  hashtag: "#bots",
+}
+
 // @ts-expect-error thinking is draft-only
 export const invalidFinalThinking: TelegramFinalInputRichBlock =
   validDraftThinking
@@ -333,6 +379,28 @@ export const invalidInputAnimation: TelegramFinalInputRichBlock = {
     width: 1,
     height: 1,
     duration: 1,
+  },
+}
+
+export const invalidInputMediaUserTrueField: TelegramFinalInputRichBlock = {
+  type: "photo",
+  photo: {
+    type: "photo",
+    media: "id",
+    caption_entities: [
+      // @ts-expect-error official True-only nested User fields reject false
+      {
+        type: "text_mention",
+        offset: 0,
+        length: 1,
+        user: {
+          id: 42,
+          is_bot: false,
+          first_name: "User",
+          has_main_web_app: false,
+        },
+      },
+    ],
   },
 }
 

@@ -453,6 +453,35 @@ describe("Telegram RichText formatting primitives", () => {
     }
   })
 
+  it("accepts true and rejects false for raw User True-only fields", () => {
+    const mention = (field: string, value: boolean) => ({
+      type: "text_mention",
+      text: "User",
+      user: {
+        id: 42,
+        is_bot: false,
+        first_name: "User",
+        [field]: value,
+      },
+    })
+
+    for (const field of [
+      "is_premium",
+      "added_to_attachment_menu",
+      "can_connect_to_business",
+      "has_main_web_app",
+    ]) {
+      expect(
+        telegramRichTextSchema.safeParse(mention(field, true)).success,
+        `${field}=true`,
+      ).toBe(true)
+      expect(
+        telegramRichTextSchema.safeParse(mention(field, false)).success,
+        `${field}=false`,
+      ).toBe(false)
+    }
+  })
+
   it("allows and enforces every official object in its documented contexts", () => {
     const contexts = {
       incoming: (text: unknown) => telegramRichTextSchema.safeParse(text),
@@ -1026,8 +1055,8 @@ describe("Telegram RichText formatting primitives", () => {
       last_name: "L",
       username: "u",
       language_code: "e",
-      is_premium: false,
-      added_to_attachment_menu: false,
+      is_premium: true,
+      added_to_attachment_menu: true,
     })
 
     expect(telegramRichTextSchema.safeParse(mentions).success).toBe(true)
@@ -1877,7 +1906,7 @@ describe("Telegram official RichBlock contexts", () => {
     { type: "divider" },
     { type: "mathematical_expression", expression: "x^2" },
     { type: "anchor", name: "top" },
-    { type: "list", items: [{ blocks: [] }] },
+    { type: "list", items: [{ blocks: [], label: "1" }] },
     { type: "blockquote", blocks: [], credit: "Ada" },
     { type: "pullquote", text: "Quote", credit: "Ada" },
     { type: "collage", blocks: [], caption },
@@ -2006,30 +2035,24 @@ describe("Telegram official RichBlock contexts", () => {
         zoom: 12,
       }).success,
     ).toBe(false)
-    expect(
-      telegramFinalInputRichBlockSchema.safeParse({
-        items: [{ blocks: [] }],
-        type: "list",
-      }).success,
-    ).toBe(true)
-    expect(
-      telegramFinalInputRichBlockSchema.safeParse({
-        items: [{ blocks: [], label: "1" }],
-        type: "list",
-      }).success,
-    ).toBe(false)
-    expect(
-      telegramIncomingRichBlockSchema.safeParse({
-        items: [{ blocks: [], label: "1" }],
-        type: "list",
-      }).success,
-    ).toBe(true)
-    expect(
-      telegramIncomingRichBlockSchema.safeParse({
-        items: [{ blocks: [] }],
-        type: "list",
-      }).success,
-    ).toBe(false)
+    for (const schema of [
+      telegramFinalInputRichBlockSchema,
+      telegramDraftInputRichBlockSchema,
+      telegramIncomingRichBlockSchema,
+    ]) {
+      expect(
+        schema.safeParse({
+          items: [{ blocks: [], label: "1" }],
+          type: "list",
+        }).success,
+      ).toBe(true)
+      expect(
+        schema.safeParse({
+          items: [{ blocks: [] }],
+          type: "list",
+        }).success,
+      ).toBe(false)
+    }
   })
 
   it("uses the exact final and draft block contexts inside rich messages", () => {
@@ -2069,6 +2092,18 @@ describe("Telegram official RichBlock contexts", () => {
   it("rejects known fields on the wrong nested official object", () => {
     expect(
       telegramFinalInputRichBlockSchema.safeParse({
+        hashtag: "#reserved",
+        type: "divider",
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
+        text: { hashtag: "bots", text: "#bots", type: "hashtag" },
+        type: "paragraph",
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse({
         caption: { label: "reserved", text: "Caption" },
         photo: inputMedia("photo"),
         type: "photo",
@@ -2076,7 +2111,7 @@ describe("Telegram official RichBlock contexts", () => {
     ).toBe(false)
     expect(
       telegramFinalInputRichBlockSchema.safeParse({
-        items: [{ blocks: [], caption: "reserved" }],
+        items: [{ blocks: [], caption: "reserved", label: "1" }],
         type: "list",
       }).success,
     ).toBe(false)
@@ -2117,6 +2152,45 @@ describe("Telegram official RichBlock contexts", () => {
         type: "photo",
       }).success,
     ).toBe(false)
+  })
+
+  it("enforces True-only fields on nested InputMedia entity users", () => {
+    const block = (field: string, value: boolean) => ({
+      photo: {
+        ...inputMedia("photo"),
+        caption_entities: [
+          {
+            length: 1,
+            offset: 0,
+            type: "text_mention",
+            user: {
+              id: 42,
+              is_bot: false,
+              first_name: "User",
+              [field]: value,
+            },
+          },
+        ],
+      },
+      type: "photo",
+    })
+
+    for (const field of [
+      "is_premium",
+      "added_to_attachment_menu",
+      "can_connect_to_business",
+      "has_main_web_app",
+    ]) {
+      expect(
+        telegramFinalInputRichBlockSchema.safeParse(block(field, true)).success,
+        `${field}=true`,
+      ).toBe(true)
+      expect(
+        telegramFinalInputRichBlockSchema.safeParse(block(field, false))
+          .success,
+        `${field}=false`,
+      ).toBe(false)
+    }
   })
 })
 
@@ -2301,54 +2375,42 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     }
   })
 
-  it("counts list items and their nested blocks toward the recursive block limit", () => {
-    const atLimitItemCount = 249
-    const overLimitItemCount = 250
+  it("counts only actual RichBlocks while retaining wrapper work bounds", () => {
     const listBlock = (itemCount: number) => ({
       type: "list",
-      items: Array.from({ length: itemCount }, () => ({
+      items: Array.from({ length: itemCount }, (_, index) => ({
         blocks: [{ type: "divider" }],
+        label: String(index + 1),
       })),
     })
-    const atLimit = {
-      blocks: [listBlock(atLimitItemCount), { type: "divider" }],
-    }
-    const overLimit = {
-      blocks: [listBlock(overLimitItemCount)],
-    }
-
-    expect(1 + atLimitItemCount + atLimitItemCount + 1).toBe(
-      TELEGRAM_RICH_MESSAGE_MAX_BLOCKS,
-    )
-    expect(1 + overLimitItemCount + overLimitItemCount).toBe(
-      TELEGRAM_RICH_MESSAGE_MAX_BLOCKS + 1,
-    )
-    expect(telegramRichMessageSchema.safeParse(atLimit).success).toBe(true)
-    expect(telegramRichMessageSchema.safeParse(overLimit).success).toBe(false)
-  })
-
-  it("counts table rows toward the recursive block limit", () => {
-    const atLimitRowCount = 499
-    const overLimitRowCount = 500
     const tableBlock = (rowCount: number) => ({
       type: "table",
       cells: Array.from({ length: rowCount }, () => [
-        { align: "left", text: "Cell", valign: "top" },
+        { align: "left", valign: "top" },
       ]),
     })
+    const atLimit = { blocks: [listBlock(498), tableBlock(1500)] }
+    const overLimit = { blocks: [listBlock(499), tableBlock(1500)] }
 
-    expect(1 + atLimitRowCount).toBe(TELEGRAM_RICH_MESSAGE_MAX_BLOCKS)
-    expect(1 + overLimitRowCount).toBe(TELEGRAM_RICH_MESSAGE_MAX_BLOCKS + 1)
-    expect(
-      telegramRichMessageSchema.safeParse({
-        blocks: [tableBlock(atLimitRowCount)],
-      }).success,
-    ).toBe(true)
-    expect(
-      telegramRichMessageSchema.safeParse({
-        blocks: [tableBlock(overLimitRowCount)],
-      }).success,
-    ).toBe(false)
+    expect(1 + 498 + 1).toBe(TELEGRAM_RICH_MESSAGE_MAX_BLOCKS)
+    expect(1 + 499 + 1).toBe(TELEGRAM_RICH_MESSAGE_MAX_BLOCKS + 1)
+    expect(telegramRichMessageSchema.safeParse(atLimit).success).toBe(true)
+    expect(telegramRichMessageSchema.safeParse(overLimit).success).toBe(false)
+
+    const workHeavyList = {
+      blocks: [
+        {
+          type: "list",
+          items: Array.from({ length: 25_001 }, (_, index) => ({
+            blocks: [],
+            label: String(index + 1),
+          })),
+        },
+      ],
+    }
+    expect(telegramRichMessageSchema.safeParse(workHeavyList).success).toBe(
+      false,
+    )
   })
 
   it("accepts block nesting depth 16 and rejects depth 17", () => {
@@ -2499,6 +2561,7 @@ describe("Telegram Rich Message limits and draft contracts", () => {
           items: [
             {
               blocks: [{ type: "divider" }],
+              label: "1",
               provider: nestedProviderMetadata(32),
             },
           ],
@@ -2825,6 +2888,7 @@ describe("Telegram Rich Message limits and draft contracts", () => {
         blocks: throwAfterFirstIndexedRead([
           { type: "paragraph", text: "listed" },
         ]),
+        label: "1",
       },
     ])
     const tableRows = throwAfterFirstIndexedRead([
@@ -2877,7 +2941,12 @@ describe("Telegram Rich Message limits and draft contracts", () => {
         },
         {
           type: "list",
-          items: [{ blocks: [{ type: "paragraph", text: "listed" }] }],
+          items: [
+            {
+              blocks: [{ type: "paragraph", text: "listed" }],
+              label: "1",
+            },
+          ],
         },
         {
           type: "table",
@@ -3162,35 +3231,15 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     ).toBe(false)
   })
 
-  it("rejects grossly oversized block, list, and table arrays", () => {
+  it("rejects grossly oversized top-level block arrays", () => {
     const grossCount = TELEGRAM_RICH_MESSAGE_MAX_BLOCKS * 3
-    const cases = [
-      {
-        blocks: Array.from({ length: grossCount }, () => ({
-          type: "divider",
-        })),
-      },
-      {
-        blocks: [
-          {
-            type: "list",
-            items: Array.from({ length: grossCount }, () => ({ blocks: [] })),
-          },
-        ],
-      },
-      {
-        blocks: [
-          {
-            type: "table",
-            cells: Array.from({ length: grossCount }, () => []),
-          },
-        ],
-      },
-    ]
-
-    for (const value of cases) {
-      expect(telegramRichMessageSchema.safeParse(value).success).toBe(false)
+    const value = {
+      blocks: Array.from({ length: grossCount }, () => ({
+        type: "divider",
+      })),
     }
+
+    expect(telegramRichMessageSchema.safeParse(value).success).toBe(false)
   })
 
   it("allows thinking blocks only in drafts, including when nested", () => {
