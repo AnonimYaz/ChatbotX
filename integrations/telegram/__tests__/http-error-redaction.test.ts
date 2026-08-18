@@ -374,6 +374,146 @@ describe("Telegram HTTP error redaction", () => {
     expect(parseOriginError({ httpStatus: 599 }).httpStatusCode).toBe(599)
   })
 
+  test("fails closed without invoking hostile origin accessors", async () => {
+    let getterCalls = 0
+    const rawError = Object.defineProperty({}, "httpStatus", {
+      enumerable: true,
+      get() {
+        getterCalls += 1
+        throw new Error(`Accessor exposed ${BARE_SYNTHETIC_BOT_TOKEN}`)
+      },
+    })
+
+    const parsed = parseOriginError(rawError)
+    const safeOrigin = sanitizeTelegramOriginError(rawError)
+    const thrown = await captureRejection(
+      rescue("sendMessage", () => {
+        throw rawError
+      }),
+    )
+
+    expect(getterCalls).toBe(0)
+    expect(parsed).toEqual({
+      httpStatusCode: 400,
+      message: undefined,
+    })
+    expect(thrown).toBeInstanceOf(TelegramAPIException)
+    const error = thrown as TelegramAPIException
+    const surfaces = [
+      json(parsed),
+      serialize(parsed),
+      json(safeOrigin),
+      serialize(safeOrigin),
+      error.message,
+      error.stack,
+      json(error),
+      serialize(error),
+      json(error.getOriginError()),
+      serialize(error.getOriginError()),
+      json(loggerError.mock.calls),
+      serialize(loggerError.mock.calls),
+    ].join("\n")
+
+    expect(surfaces).not.toContain(BARE_SYNTHETIC_BOT_TOKEN)
+    expect(surfaces).not.toContain("Accessor exposed")
+  })
+
+  test("preserves safe origin data while ignoring nested accessors", async () => {
+    let getterCalls = 0
+    const errorBody = { error_code: 401 }
+    Object.defineProperty(errorBody, "description", {
+      enumerable: true,
+      get() {
+        getterCalls += 1
+        throw new Error(`Description exposed ${BARE_SYNTHETIC_BOT_TOKEN}`)
+      },
+    })
+    const request = { endpoint: "sendMessage" }
+    for (const key of ["method", "url"] as const) {
+      Object.defineProperty(request, key, {
+        enumerable: true,
+        get() {
+          getterCalls += 1
+          throw new Error(`Request exposed ${BARE_SYNTHETIC_BOT_TOKEN}`)
+        },
+      })
+    }
+    const rawError = {
+      httpStatus: 401,
+      errorBody,
+      request,
+    }
+
+    const parsed = parseOriginError(rawError)
+    const safeOrigin = sanitizeTelegramOriginError(rawError)
+    const thrown = await captureRejection(
+      rescue("sendMessage", () => {
+        throw rawError
+      }),
+    )
+
+    expect(getterCalls).toBe(0)
+    expect(parsed).toEqual({
+      httpStatusCode: 401,
+      code: 401,
+      message: undefined,
+    })
+    expect(safeOrigin).toMatchObject({
+      httpStatus: 401,
+      errorBody: { error_code: 401 },
+      request: {
+        endpoint: "sendMessage",
+        method: "UNKNOWN",
+      },
+    })
+    expect(thrown).toBeInstanceOf(TelegramAPIException)
+    const surfaces = [
+      json(safeOrigin),
+      serialize(safeOrigin),
+      json(thrown),
+      serialize(thrown),
+      json(loggerError.mock.calls),
+      serialize(loggerError.mock.calls),
+    ].join("\n")
+    expect(surfaces).not.toContain(BARE_SYNTHETIC_BOT_TOKEN)
+  })
+
+  test("fails closed for throwing and revoked origin proxies", async () => {
+    const throwingProxy = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new Error(`Proxy exposed ${BARE_SYNTHETIC_BOT_TOKEN}`)
+        },
+      },
+    )
+    const revocable = Proxy.revocable({}, {})
+    revocable.revoke()
+
+    for (const rawError of [throwingProxy, revocable.proxy]) {
+      const thrown = await captureRejection(
+        rescue("sendMessage", () => {
+          throw rawError
+        }),
+      )
+
+      expect(thrown).toBeInstanceOf(TelegramAPIException)
+      const error = thrown as TelegramAPIException
+      const surfaces = [
+        error.message,
+        error.stack,
+        json(error),
+        serialize(error),
+        json(error.getOriginError()),
+        serialize(error.getOriginError()),
+        json(loggerError.mock.calls),
+        serialize(loggerError.mock.calls),
+      ].join("\n")
+      expect(surfaces).not.toContain(BARE_SYNTHETIC_BOT_TOKEN)
+      expect(surfaces).not.toContain("Proxy exposed")
+    }
+  })
+
   test("sanitizes unknown structured metadata before exception storage and logging", async () => {
     const fileUrl = `https://api.telegram.org/file/${BARE_SYNTHETIC_BOT_TOKEN}/photos/avatar.jpg`
     const malformedUrl = `not a url/${BARE_SYNTHETIC_BOT_TOKEN}/getFile`

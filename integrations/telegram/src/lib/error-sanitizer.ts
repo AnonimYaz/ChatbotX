@@ -59,6 +59,76 @@ export type TelegramRequestMetadata = {
   endpoint: string
 }
 
+export const getOwnDataProperty = (
+  value: unknown,
+  property: PropertyKey,
+): unknown => {
+  if (typeof value !== "object" || value === null) {
+    return
+  }
+
+  try {
+    const descriptor = Reflect.getOwnPropertyDescriptor(value, property)
+    return descriptor && "value" in descriptor ? descriptor.value : undefined
+  } catch {
+    return
+  }
+}
+
+const getNativeRequestProperty = (
+  value: unknown,
+  property: "method" | "url",
+): unknown => {
+  try {
+    if (typeof Request !== "function" || !(value instanceof Request)) {
+      return
+    }
+    const descriptor = Reflect.getOwnPropertyDescriptor(
+      Request.prototype,
+      property,
+    )
+    return descriptor?.get
+      ? Reflect.apply(descriptor.get, value, [])
+      : undefined
+  } catch {
+    return
+  }
+}
+
+export const getSafeRequestProperty = (
+  value: unknown,
+  property: "endpoint" | "method" | "url",
+): unknown =>
+  getOwnDataProperty(value, property) ??
+  (property === "endpoint"
+    ? undefined
+    : getNativeRequestProperty(value, property))
+
+export const getSafeResponseProperty = (
+  value: unknown,
+  property: "status" | "statusText",
+): unknown => {
+  const ownValue = getOwnDataProperty(value, property)
+  if (ownValue !== undefined) {
+    return ownValue
+  }
+
+  try {
+    if (typeof Response !== "function" || !(value instanceof Response)) {
+      return
+    }
+    const descriptor = Reflect.getOwnPropertyDescriptor(
+      Response.prototype,
+      property,
+    )
+    return descriptor?.get
+      ? Reflect.apply(descriptor.get, value, [])
+      : undefined
+  } catch {
+    return
+  }
+}
+
 export const redactTelegramBotTokens = (value: string): string =>
   value
     .replace(TELEGRAM_BOT_URL_TOKEN, `$1${REDACTED_BOT_TOKEN}`)
@@ -362,18 +432,18 @@ const sanitizeHttpMethod = (method: unknown): string =>
     ? method.toUpperCase()
     : "UNKNOWN"
 
-export const getTelegramRequestMetadata = (request: {
-  method?: unknown
-  url?: unknown
-}): TelegramRequestMetadata => {
-  const method = sanitizeHttpMethod(request.method)
+export const getTelegramRequestMetadata = (
+  request: unknown,
+): TelegramRequestMetadata => {
+  const method = sanitizeHttpMethod(getSafeRequestProperty(request, "method"))
+  const requestUrl = getSafeRequestProperty(request, "url")
 
-  if (typeof request.url !== "string") {
+  if (typeof requestUrl !== "string") {
     return { method, endpoint: "unknown" }
   }
 
   try {
-    const url = new URL(request.url)
+    const url = new URL(requestUrl)
     if (url.protocol !== "https:" || url.hostname !== "api.telegram.org") {
       return { method, endpoint: "unknown" }
     }
@@ -389,17 +459,17 @@ export const getTelegramRequestMetadata = (request: {
   }
 }
 
-export const sanitizeTelegramRequestMetadata = (request: {
-  endpoint?: unknown
-  method?: unknown
-  url?: unknown
-}): TelegramRequestMetadata => {
-  if (typeof request.url === "string") {
+export const sanitizeTelegramRequestMetadata = (
+  request: unknown,
+): TelegramRequestMetadata => {
+  if (typeof getSafeRequestProperty(request, "url") === "string") {
     return getTelegramRequestMetadata(request)
   }
 
   return {
-    method: sanitizeHttpMethod(request.method),
-    endpoint: sanitizeTelegramEndpoint(request.endpoint),
+    method: sanitizeHttpMethod(getSafeRequestProperty(request, "method")),
+    endpoint: sanitizeTelegramEndpoint(
+      getSafeRequestProperty(request, "endpoint"),
+    ),
   }
 }

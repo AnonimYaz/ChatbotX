@@ -1,6 +1,8 @@
 import { SdkException } from "@chatbotx.io/sdk"
 import { isHTTPError } from "ky"
 import {
+  getOwnDataProperty,
+  getSafeResponseProperty,
   redactTelegramBotTokens,
   sanitizeTelegramEndpoint,
   sanitizeTelegramRequestMetadata,
@@ -9,10 +11,6 @@ import {
 } from "./lib/error-sanitizer"
 import { logger } from "./lib/logger"
 
-function asObject<T>(value: unknown): T | undefined {
-  return typeof value === "object" && value !== null ? (value as T) : undefined
-}
-
 const FALLBACK_HTTP_STATUS = 400
 const FALLBACK_ERROR_MESSAGE = "Telegram API call failed"
 
@@ -20,12 +18,6 @@ type ErrorBody = {
   error_code?: number
   description?: string
 }
-type OriginShape = {
-  httpStatus?: unknown
-  errorBody?: unknown
-  request?: unknown
-}
-
 export type ChannelErrorSource = {
   httpStatusCode: number
   code?: number | string
@@ -49,53 +41,74 @@ const normalizeHttpStatus = (value: unknown): number =>
     ? value
     : FALLBACK_HTTP_STATUS
 
+const safelyIsHttpError = (value: unknown): boolean => {
+  try {
+    return isHTTPError(value)
+  } catch {
+    return false
+  }
+}
+
+const safelyIsError = (value: unknown): value is Error => {
+  try {
+    return value instanceof Error
+  } catch {
+    return false
+  }
+}
+
 const sanitizeErrorBody = (body: unknown): ErrorBody | undefined => {
-  const shaped = asObject<{
-    error_code?: unknown
-    description?: unknown
-  }>(body)
-  if (!shaped) {
+  if (typeof body !== "object" || body === null) {
     return
   }
 
+  const errorCode = getOwnDataProperty(body, "error_code")
+  const description = getOwnDataProperty(body, "description")
+
   return {
     error_code:
-      typeof shaped.error_code === "number" &&
-      Number.isFinite(shaped.error_code)
-        ? shaped.error_code
+      typeof errorCode === "number" && Number.isFinite(errorCode)
+        ? errorCode
         : undefined,
     description:
-      typeof shaped.description === "string"
-        ? redactTelegramBotTokens(shaped.description)
+      typeof description === "string"
+        ? redactTelegramBotTokens(description)
         : undefined,
   }
 }
 
 export function parseOriginError(originError: unknown): ChannelErrorSource {
-  if (isHTTPError(originError)) {
-    const body = sanitizeErrorBody(asObject<ErrorBody>(originError.data))
+  if (safelyIsHttpError(originError)) {
+    const body = sanitizeErrorBody(getOwnDataProperty(originError, "data"))
+    const response = getOwnDataProperty(originError, "response")
     return {
-      httpStatusCode: normalizeHttpStatus(originError.response.status),
+      httpStatusCode: normalizeHttpStatus(
+        getSafeResponseProperty(response, "status"),
+      ),
       code: body?.error_code,
       message: body?.description,
     }
   }
 
-  const shaped = asObject<OriginShape>(originError)
-  if (shaped?.httpStatus !== undefined) {
-    const body = sanitizeErrorBody(shaped.errorBody)
+  const httpStatus = getOwnDataProperty(originError, "httpStatus")
+  if (httpStatus !== undefined) {
+    const body = sanitizeErrorBody(getOwnDataProperty(originError, "errorBody"))
     return {
-      httpStatusCode: normalizeHttpStatus(shaped.httpStatus),
+      httpStatusCode: normalizeHttpStatus(httpStatus),
       code: body?.error_code,
       message: body?.description,
     }
   }
+
+  const errorMessage = safelyIsError(originError)
+    ? getOwnDataProperty(originError, "message")
+    : undefined
 
   return {
     httpStatusCode: FALLBACK_HTTP_STATUS,
     message:
-      originError instanceof Error
-        ? redactTelegramBotTokens(originError.message)
+      typeof errorMessage === "string"
+        ? redactTelegramBotTokens(errorMessage)
         : undefined,
   }
 }
@@ -103,12 +116,8 @@ export function parseOriginError(originError: unknown): ChannelErrorSource {
 const extractRequestMetadata = (
   originError: unknown,
 ): TelegramRequestMetadata | undefined => {
-  const request = asObject<{
-    endpoint?: unknown
-    method?: unknown
-    url?: unknown
-  }>(asObject<OriginShape>(originError)?.request)
-  if (!request) {
+  const request = getOwnDataProperty(originError, "request")
+  if (typeof request !== "object" || request === null) {
     return
   }
 
@@ -182,6 +191,16 @@ export class TelegramWebhookException extends TelegramException {
 
 export class TelegramAPIException extends TelegramException {}
 
+const safelyIsTelegramException = (
+  value: unknown,
+): value is TelegramException => {
+  try {
+    return value instanceof TelegramException
+  } catch {
+    return false
+  }
+}
+
 /**
  * Wraps an async API call with standardized Telegram error handling.
  * Preserves only sanitized Telegram response and request metadata on
@@ -195,8 +214,12 @@ export const rescue = async <T>(
     return await fn()
   } catch (error) {
     let originError: unknown = error
-    if (error instanceof TelegramException) {
-      originError = error.getOriginError() ?? error
+    if (safelyIsTelegramException(error)) {
+      try {
+        originError = SdkException.prototype.getOriginError.call(error) ?? error
+      } catch {
+        originError = undefined
+      }
     }
 
     const safeOriginError = sanitizeTelegramOriginError(originError)
