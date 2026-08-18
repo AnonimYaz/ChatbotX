@@ -15,6 +15,7 @@ import {
   telegramRichBlockTypes,
   telegramRichDraftMessageSchema,
   telegramRichMessageSchema,
+  telegramRichTextSchema,
   telegramUserSchema,
   validateTelegramEntityNesting,
   validateTelegramEntityRanges,
@@ -28,6 +29,13 @@ const MESSAGE_TEXT_MAX_UTF16_CODE_UNITS = 4096
 const MESSAGE_MAX_ENTITIES = 4096
 const URL_MAX_LENGTH = 2048
 const realisticCustomEmojiId = "5368324170671202286"
+const richTextFormattingTypes = [
+  "bold",
+  "italic",
+  "underline",
+  "strikethrough",
+  "spoiler",
+] as const
 
 const entityCases = [
   ["mention", {}],
@@ -138,6 +146,160 @@ const withCustomArrayPrototype = <Item>(items: Item[]): Item[] => {
   Object.setPrototypeOf(items, Object.create(Array.prototype))
   return items
 }
+
+const nestedRichTextWrapper = (depth: number): unknown => {
+  let value: unknown = "leaf"
+
+  for (let level = 0; level < depth; level += 1) {
+    value = { type: "bold", text: value }
+  }
+
+  return value
+}
+
+const nestedRichTextArray = (depth: number): unknown => {
+  let value: unknown = "leaf"
+
+  for (let level = 0; level < depth; level += 1) {
+    value = [value]
+  }
+
+  return value
+}
+
+describe("Telegram RichText formatting primitives", () => {
+  it("preserves strings, non-empty arrays, and the five formatting wrappers", () => {
+    const values = [
+      "",
+      "  preserved whitespace  ",
+      ["plain", { type: "bold", text: "formatted" }],
+      ...richTextFormattingTypes.map((type) => ({
+        type,
+        text: ["before", { type: "italic", text: "inside" }],
+      })),
+    ]
+
+    for (const value of values) {
+      expect(telegramRichTextSchema.parse(value)).toEqual(value)
+    }
+  })
+
+  it("rejects values outside the initial RichText slice", () => {
+    const values = [
+      null,
+      undefined,
+      true,
+      42,
+      1n,
+      Symbol("rich-text"),
+      () => "rich-text",
+      { type: "code", text: "later slice" },
+      { type: "date_time", text: "later slice", unix_time: 0 },
+      { type: "bold" },
+      { type: "bold", text: "valid", unknown: true },
+      { type: "bold", text: 42 },
+    ]
+
+    for (const value of values) {
+      expect(telegramRichTextSchema.safeParse(value).success).toBe(false)
+    }
+  })
+
+  it("rejects empty, sparse, accessor, extra-key, and custom arrays", () => {
+    let accessorReads = 0
+    const accessorArray: unknown[] = []
+    Object.defineProperty(accessorArray, "0", {
+      enumerable: true,
+      get: () => {
+        accessorReads += 1
+        return "unsafe"
+      },
+    })
+
+    const extraKeyArray = ["text"] as unknown[] & { extra?: string }
+    extraKeyArray.extra = "not an array element"
+
+    const symbolKeyArray = ["text"]
+    Object.defineProperty(symbolKeyArray, Symbol("extra"), { value: true })
+
+    for (const value of [
+      [],
+      new Array(1),
+      accessorArray,
+      extraKeyArray,
+      symbolKeyArray,
+      withCustomArrayPrototype(["text"]),
+    ]) {
+      expect(telegramRichTextSchema.safeParse(value).success).toBe(false)
+    }
+    expect(accessorReads).toBe(0)
+  })
+
+  it("rejects accessor, inherited, symbol-keyed, and custom wrapper objects", () => {
+    let accessorReads = 0
+    const accessorWrapper = { type: "bold" }
+    Object.defineProperty(accessorWrapper, "text", {
+      enumerable: true,
+      get: () => {
+        accessorReads += 1
+        return "unsafe"
+      },
+    })
+
+    const inheritedWrapper = Object.create({ inherited: true }) as Record<
+      string,
+      unknown
+    >
+    inheritedWrapper.type = "bold"
+    inheritedWrapper.text = "unsafe"
+
+    const symbolKeyWrapper = { type: "bold", text: "unsafe" }
+    Object.defineProperty(symbolKeyWrapper, Symbol("extra"), { value: true })
+
+    for (const value of [
+      accessorWrapper,
+      inheritedWrapper,
+      Object.assign(Object.create(null), { type: "bold", text: "unsafe" }),
+      symbolKeyWrapper,
+    ]) {
+      expect(telegramRichTextSchema.safeParse(value).success).toBe(false)
+    }
+    expect(accessorReads).toBe(0)
+  })
+
+  it("enforces the shared Rich Message text limit in Unicode code points", () => {
+    const atLimit = "😀".repeat(TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS)
+
+    expect(telegramRichTextSchema.safeParse(atLimit).success).toBe(true)
+    expect(telegramRichTextSchema.safeParse(`${atLimit}😀`).success).toBe(false)
+    expect(telegramRichTextSchema.safeParse([atLimit, ""]).success).toBe(true)
+    expect(telegramRichTextSchema.safeParse([atLimit, "x"]).success).toBe(false)
+  })
+
+  it("accepts nesting depth 16 and rejects deeper adversarial values safely", () => {
+    for (const createValue of [nestedRichTextWrapper, nestedRichTextArray]) {
+      expect(
+        telegramRichTextSchema.safeParse(
+          createValue(TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH),
+        ).success,
+      ).toBe(true)
+
+      const overLimit = createValue(10_000)
+      expect(() => telegramRichTextSchema.safeParse(overLimit)).not.toThrow()
+      expect(telegramRichTextSchema.safeParse(overLimit).success).toBe(false)
+    }
+  })
+
+  it("rejects arrays beyond the existing shared JSON work limit", () => {
+    const overLimit = Array.from(
+      { length: RAW_JSON_MAX_PROPERTIES + 1 },
+      () => "",
+    )
+
+    expect(() => telegramRichTextSchema.safeParse(overLimit)).not.toThrow()
+    expect(telegramRichTextSchema.safeParse(overLimit).success).toBe(false)
+  })
+})
 
 describe("Telegram rich-formatting contracts", () => {
   it("accepts every supported entity type", () => {

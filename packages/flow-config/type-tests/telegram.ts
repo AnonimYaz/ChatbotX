@@ -3,8 +3,47 @@ import type {
   TelegramMessageEntity,
   TelegramRichDraftMessage,
   TelegramRichMessage,
+  TelegramRichText,
   TelegramUser,
 } from "../src/telegram"
+
+export const validTelegramRichText: readonly TelegramRichText[] = [
+  "",
+  "  preserved whitespace  ",
+  ["plain", { type: "bold", text: "formatted" }],
+  { type: "bold", text: "bold" },
+  { type: "italic", text: ["nested", { type: "underline", text: "text" }] },
+  { type: "underline", text: "underline" },
+  { type: "strikethrough", text: "strikethrough" },
+  { type: "spoiler", text: "spoiler" },
+]
+
+// @ts-expect-error RichText arrays must be non-empty
+export const emptyTelegramRichText: TelegramRichText = []
+
+// @ts-expect-error code belongs to a later RichText slice
+export const unsupportedTelegramRichText: TelegramRichText = {
+  type: "code",
+  text: "later slice",
+}
+
+// @ts-expect-error formatting wrappers require text
+export const formattingTelegramRichTextMissingText: TelegramRichText = {
+  type: "bold",
+}
+
+// @ts-expect-error formatting wrapper text must be RichText
+export const formattingTelegramRichTextWithWrongText: TelegramRichText = {
+  type: "bold",
+  text: 42,
+}
+
+export const formattingTelegramRichTextWithUnknownKey: TelegramRichText = {
+  type: "bold",
+  text: "strict",
+  // @ts-expect-error formatting wrappers reject unknown keys
+  unknown: true,
+}
 
 export const validTelegramUser: TelegramUser = {
   id: 42,

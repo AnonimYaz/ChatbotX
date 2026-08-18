@@ -458,6 +458,25 @@ export const TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH = 16
 export const TELEGRAM_RICH_MESSAGE_MAX_TABLE_COLUMNS = 20
 export const TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS = 32_768
 
+const telegramRichTextFormattingTypes = [
+  "bold",
+  "italic",
+  "underline",
+  "strikethrough",
+  "spoiler",
+] as const
+
+type TelegramRichTextFormattingType =
+  (typeof telegramRichTextFormattingTypes)[number]
+
+export type TelegramRichText =
+  | string
+  | [TelegramRichText, ...TelegramRichText[]]
+  | {
+      type: TelegramRichTextFormattingType
+      text: TelegramRichText
+    }
+
 export const telegramRichBlockTypes = z.enum([
   "paragraph",
   "heading",
@@ -541,6 +560,179 @@ const addUnicodeCodePointsUpToLimit = (
 
   return count
 }
+
+type TelegramRichTextPreflightEntry = {
+  depth: number
+  path: TelegramJsonPath
+  value: unknown
+}
+
+const telegramRichTextFormattingTypeNames = new Set<string>(
+  telegramRichTextFormattingTypes,
+)
+
+const richTextStructureMessage =
+  "RichText must contain only strings, non-empty arrays, or formatting wrappers"
+
+const findTelegramRichTextViolation = (
+  root: unknown,
+): TelegramJsonViolation | undefined => {
+  let containerCount = 0
+  let propertyCount = 0
+  let textCodePoints = 0
+  const entries: TelegramRichTextPreflightEntry[] = [
+    { depth: 0, path: [], value: root },
+  ]
+
+  try {
+    while (entries.length > 0) {
+      const entry = entries.pop()
+      if (!entry) {
+        break
+      }
+
+      if (typeof entry.value === "string") {
+        textCodePoints = addUnicodeCodePointsUpToLimit(
+          entry.value,
+          textCodePoints,
+          TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS,
+        )
+        if (textCodePoints > TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS) {
+          return {
+            message: `RichText supports at most ${TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS} cumulative Unicode code points`,
+            path: entry.path,
+          }
+        }
+        continue
+      }
+
+      if (entry.value === null || typeof entry.value !== "object") {
+        return { message: richTextStructureMessage, path: entry.path }
+      }
+
+      const depth = entry.depth + 1
+      if (depth > TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH) {
+        return {
+          message: `RichText supports at most ${TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH} levels of nesting`,
+          path: entry.path,
+        }
+      }
+
+      containerCount += 1
+      if (containerCount > TELEGRAM_JSON_MAX_NODES) {
+        return {
+          message: `RichText supports at most ${TELEGRAM_JSON_MAX_NODES} array or wrapper nodes`,
+          path: entry.path,
+        }
+      }
+
+      if (Array.isArray(entry.value)) {
+        if (Object.getPrototypeOf(entry.value) !== Array.prototype) {
+          return { message: richTextStructureMessage, path: entry.path }
+        }
+
+        const length = entry.value.length
+        if (length < 1 || length > TELEGRAM_JSON_MAX_PROPERTIES) {
+          return {
+            message: `RichText arrays must contain between 1 and ${TELEGRAM_JSON_MAX_PROPERTIES} items`,
+            path: entry.path,
+          }
+        }
+
+        const propertyNames = Object.getOwnPropertyNames(entry.value)
+        if (
+          propertyNames.length !== length + 1 ||
+          Object.getOwnPropertySymbols(entry.value).length > 0
+        ) {
+          return { message: richTextStructureMessage, path: entry.path }
+        }
+
+        propertyCount += length
+        if (propertyCount > TELEGRAM_JSON_MAX_PROPERTIES) {
+          return {
+            message: `RichText supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} shared properties and array items`,
+            path: entry.path,
+          }
+        }
+
+        for (let index = length - 1; index >= 0; index -= 1) {
+          const descriptor = Object.getOwnPropertyDescriptor(
+            entry.value,
+            String(index),
+          )
+          if (!(descriptor && "value" in descriptor)) {
+            return {
+              message: richTextStructureMessage,
+              path: [...entry.path, index],
+            }
+          }
+          entries.push({
+            depth,
+            path: [...entry.path, index],
+            value: descriptor.value,
+          })
+        }
+        continue
+      }
+
+      if (Object.getPrototypeOf(entry.value) !== Object.prototype) {
+        return { message: richTextStructureMessage, path: entry.path }
+      }
+
+      const propertyNames = Object.getOwnPropertyNames(entry.value)
+      propertyCount += propertyNames.length
+      if (propertyCount > TELEGRAM_JSON_MAX_PROPERTIES) {
+        return {
+          message: `RichText supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} shared properties and array items`,
+          path: entry.path,
+        }
+      }
+
+      const typeDescriptor = Object.getOwnPropertyDescriptor(
+        entry.value,
+        "type",
+      )
+      const textDescriptor = Object.getOwnPropertyDescriptor(
+        entry.value,
+        "text",
+      )
+      if (
+        propertyNames.length !== 2 ||
+        Object.getOwnPropertySymbols(entry.value).length > 0 ||
+        !(typeDescriptor?.enumerable && "value" in typeDescriptor) ||
+        !(textDescriptor?.enumerable && "value" in textDescriptor) ||
+        typeof typeDescriptor.value !== "string" ||
+        !telegramRichTextFormattingTypeNames.has(typeDescriptor.value)
+      ) {
+        return { message: richTextStructureMessage, path: entry.path }
+      }
+
+      entries.push({
+        depth,
+        path: [...entry.path, "text"],
+        value: textDescriptor.value,
+      })
+    }
+  } catch {
+    return { message: richTextStructureMessage, path: [] }
+  }
+
+  return
+}
+
+export const telegramRichTextSchema: z.ZodType<TelegramRichText> = z
+  .unknown()
+  .superRefine((value, ctx) => {
+    const violation = findTelegramRichTextViolation(value)
+    if (violation) {
+      ctx.addIssue({
+        code: "custom",
+        message: violation.message,
+        path: violation.path,
+      })
+    }
+  })
+  .transform((value) => value as TelegramRichText)
 
 const findTelegramJsonViolation = (
   root: unknown,
