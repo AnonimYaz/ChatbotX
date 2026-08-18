@@ -1,6 +1,7 @@
 import { createId, zodBigintAsString } from "@chatbotx.io/utils"
 import { z } from "zod"
 import { actionSteps } from "../shared"
+import { telegramButtonAppearanceSchema } from "../telegram"
 import { openWebsiteStepSchema } from "./open-website"
 import { startAnotherNodeStepSchema } from "./start-another-node"
 import { startExternalFlowStepSchema } from "./start-external-flow"
@@ -23,6 +24,7 @@ export const buttonStepSchema = z
   .object({
     id: zodBigintAsString(),
     label: z.string().min(1).max(BUTTON_LABEL_MAX),
+    telegram: telegramButtonAppearanceSchema.optional(),
   })
   .and(
     z.discriminatedUnion("buttonType", [

@@ -281,19 +281,27 @@ function convertElements(
   const cards = elements.map((element) => {
     const { buttons, buttonPayloads } = convertButtons(element.buttons, context)
     Object.assign(allPayloads, buttonPayloads)
+
+    let image: SendCardStepSchema["image"]
+    if (element.image_url) {
+      const {
+        buttons: _buttons,
+        telegram: _telegram,
+        ...imageDefaults
+      } = sendImageStepDefaultFn()
+      image = {
+        ...imageDefaults,
+        mode: uploadModes.enum.url,
+        url: element.image_url,
+      }
+    }
+
     return {
       id: createId(),
       stepType: "sendCard" as const,
       title: element.title,
       subtitle: element.subtitle,
-      image: element.image_url
-        ? {
-            ...sendImageStepDefaultFn(),
-            mode: uploadModes.enum.url,
-            url: element.image_url,
-            buttons: [],
-          }
-        : undefined,
+      image,
       buttons,
     } satisfies SendCardStepSchema
   })

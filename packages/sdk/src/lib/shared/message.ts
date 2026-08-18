@@ -1,4 +1,8 @@
-import type { ButtonPayload } from "@chatbotx.io/flow-config"
+import type {
+  ButtonPayload,
+  TelegramButtonAppearance,
+  TelegramMessageOptions,
+} from "@chatbotx.io/flow-config"
 import { z } from "zod"
 
 export type IncomingContact = {
@@ -30,11 +34,17 @@ export type OutgoingContact = {
   personaId?: string | null
 }
 
+export type TelegramMessageContentAttributes = {
+  telegram?: TelegramMessageOptions
+}
+
 export type OutgoingMessage = {
   id: string
   workspaceId: string
   additionalAttributes?: { [x: string]: unknown }
-  contentAttributes?: { [x: string]: unknown } | null
+  contentAttributes?:
+    | ({ [x: string]: unknown } & TelegramMessageContentAttributes)
+    | null
   conversationId: string
   contentType: ContentType
   text: string | null
@@ -53,12 +63,14 @@ export type IncomingMessage = {
   text?: string
   type?: "message" | "comment"
   parentId?: string | null
-  contentAttributes?:
+  contentAttributes?: (
     | MessageLocationEntity
     | MessageTemplateEntity
     | MessageWhatsappFlowResponseEntity
     | MessageStoryReplyEntity
     | { [x: string]: unknown }
+  ) &
+    TelegramMessageContentAttributes
   attachments?: IncomingAttachment[]
   clientId?: string | null
 }
@@ -149,6 +161,7 @@ export type MessageLocationEntity = {
 export type MessageButtonTemplate = {
   id: string
   label: string
+  telegram?: TelegramButtonAppearance
 } & (
   | {
       buttonType: "url"
@@ -195,6 +208,7 @@ export type MessageCardTemplate = {
   subtitle?: string
   imageUrl?: string
   buttons?: MessageButtonTemplate[]
+  telegram?: TelegramMessageOptions
 }
 
 export type MessageTemplateEntity = {

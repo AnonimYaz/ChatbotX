@@ -1,5 +1,6 @@
 import { createId } from "@chatbotx.io/utils"
 import { z } from "zod"
+import { telegramMessageOptionsSchema } from "../telegram"
 import { uploadModes } from "../types"
 import { baseStepSchema } from "./base"
 import { buttonStepSchema } from "./button"
@@ -10,6 +11,7 @@ export const sendImageStepSchema = baseStepSchema.extend({
   mode: uploadModes,
   url: z.url(),
   buttons: z.array(buttonStepSchema),
+  telegram: telegramMessageOptionsSchema.optional(),
 })
 
 export type SendImageStepSchema = z.infer<typeof sendImageStepSchema>

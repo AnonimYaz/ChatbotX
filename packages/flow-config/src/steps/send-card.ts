@@ -1,5 +1,6 @@
 import { createId } from "@chatbotx.io/utils"
 import { z } from "zod"
+import { telegramMessageOptionsSchema } from "../telegram"
 import { baseStepSchema } from "./base"
 import { buttonStepSchema } from "./button"
 import { sendImageStepDefaultFn, sendImageStepSchema } from "./send-image"
@@ -10,11 +11,13 @@ export const sendCardStepSchema = baseStepSchema.extend({
   title: z.string().trim().min(1).max(80),
   subtitle: z.string().trim().max(80).optional(),
   image: sendImageStepSchema
+    .omit({ buttons: true, telegram: true })
     .extend({
       url: z.url().or(z.literal("")),
     })
     .optional(),
   buttons: z.array(buttonStepSchema).max(3),
+  telegram: telegramMessageOptionsSchema.optional(),
 })
 
 export type SendCardStepSchema = z.infer<typeof sendCardStepSchema>

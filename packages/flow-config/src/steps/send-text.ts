@@ -1,5 +1,6 @@
 import { createId } from "@chatbotx.io/utils"
 import { z } from "zod"
+import { telegramMessageOptionsSchema } from "../telegram"
 import { baseStepSchema } from "./base"
 import { buttonStepSchema } from "./button"
 import { stepTypes } from "./step-action"
@@ -8,6 +9,7 @@ export const sendTextStepSchema = baseStepSchema.extend({
   stepType: z.literal(stepTypes.enum.sendText),
   text: z.string().trim().min(1).max(1000),
   buttons: z.array(buttonStepSchema),
+  telegram: telegramMessageOptionsSchema.optional(),
 })
 
 export type SendTextStepSchema = z.infer<typeof sendTextStepSchema>
