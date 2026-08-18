@@ -55,12 +55,151 @@ export type TelegramRichDraftSequence = {
   payloads: TelegramRichDraftPayload[]
 }
 
+export type TelegramPreparedRichOutput = {
+  drafts: TelegramRichDraftSequence
+  finalPayload: UnknownRecord
+}
+
 const MAX_DRAFT_INTERVAL_MS = 60_000
 const MAX_RICH_DRAFT_UPDATES = 20
 const GIF_URL_PATTERN = /\.gif(?:$|[?#])/i
+const NUMERIC_CHAT_ID_PATTERN = /^-?[1-9]\d*$/
+const MAX_PREFLIGHT_DEPTH = 32
+const MAX_PREFLIGHT_NODES = 2048
+const MAX_PREFLIGHT_PROPERTIES = 8192
+const MAX_PREFLIGHT_STRING_LENGTH = 65_536
+const MAX_PREFLIGHT_TOTAL_STRING_LENGTH = 524_288
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"])
 
 const isRecord = (value: unknown): value is UnknownRecord =>
   typeof value === "object" && value !== null && !Array.isArray(value)
+
+const canonicalizeTelegramOptions = (
+  value: unknown,
+): UnknownRecord | undefined => {
+  const seen = new WeakSet<object>()
+  let nodes = 0
+  let properties = 0
+  let totalStringLength = 0
+
+  const visit = (current: unknown, depth: number): unknown => {
+    if (depth > MAX_PREFLIGHT_DEPTH) {
+      throw new TypeError("Telegram metadata is too deeply nested")
+    }
+    if (typeof current === "string") {
+      totalStringLength += current.length
+      if (
+        current.length > MAX_PREFLIGHT_STRING_LENGTH ||
+        totalStringLength > MAX_PREFLIGHT_TOTAL_STRING_LENGTH
+      ) {
+        throw new TypeError(
+          "Telegram metadata strings exceed the preflight limit",
+        )
+      }
+      return current
+    }
+    if (
+      current === null ||
+      current === undefined ||
+      typeof current === "boolean" ||
+      typeof current === "number"
+    ) {
+      return current
+    }
+    if (typeof current !== "object") {
+      throw new TypeError("Telegram metadata contains an unsupported value")
+    }
+
+    nodes += 1
+    if (nodes > MAX_PREFLIGHT_NODES || seen.has(current)) {
+      throw new TypeError(
+        "Telegram metadata has excessive or repeated structure",
+      )
+    }
+    seen.add(current)
+
+    const prototype = Object.getPrototypeOf(current)
+    if (Array.isArray(current)) {
+      if (prototype !== Array.prototype) {
+        throw new TypeError("Telegram metadata arrays must be plain")
+      }
+      const keys = Reflect.ownKeys(current)
+      const lengthDescriptor = Object.getOwnPropertyDescriptor(
+        current,
+        "length",
+      )
+      if (!(lengthDescriptor && "value" in lengthDescriptor)) {
+        throw new TypeError("Telegram metadata array length is invalid")
+      }
+      const length = lengthDescriptor.value
+      if (
+        !Number.isSafeInteger(length) ||
+        length < 0 ||
+        keys.length !== length + 1
+      ) {
+        throw new TypeError("Telegram metadata arrays must be dense")
+      }
+      properties += length
+      if (properties > MAX_PREFLIGHT_PROPERTIES) {
+        throw new TypeError("Telegram metadata has too many properties")
+      }
+      const output: unknown[] = []
+      for (let index = 0; index < length; index += 1) {
+        const descriptor = Object.getOwnPropertyDescriptor(
+          current,
+          String(index),
+        )
+        if (!(descriptor?.enumerable && "value" in descriptor)) {
+          throw new TypeError("Telegram metadata arrays require own data items")
+        }
+        output.push(visit(descriptor.value, depth + 1))
+      }
+      return output
+    }
+
+    if (prototype !== Object.prototype && prototype !== null) {
+      throw new TypeError("Telegram metadata objects must be plain")
+    }
+    const keys = Reflect.ownKeys(current)
+    properties += keys.length
+    if (properties > MAX_PREFLIGHT_PROPERTIES) {
+      throw new TypeError("Telegram metadata has too many properties")
+    }
+    const output: UnknownRecord = {}
+    for (const key of keys) {
+      if (typeof key !== "string" || DANGEROUS_KEYS.has(key)) {
+        throw new TypeError("Telegram metadata contains a forbidden key")
+      }
+      const descriptor = Object.getOwnPropertyDescriptor(current, key)
+      if (!(descriptor?.enumerable && "value" in descriptor)) {
+        throw new TypeError("Telegram metadata requires own data properties")
+      }
+      output[key] = visit(descriptor.value, depth + 1)
+    }
+    return output
+  }
+
+  try {
+    const canonical = visit(value, 0)
+    return isRecord(canonical) ? canonical : undefined
+  } catch {
+    return
+  }
+}
+
+const readOwnTelegramOptions = (carrier: unknown): unknown => {
+  try {
+    if (typeof carrier !== "object" || carrier === null) {
+      return
+    }
+    const descriptor = Object.getOwnPropertyDescriptor(carrier, "telegram")
+    return descriptor?.enumerable && "value" in descriptor
+      ? descriptor.value
+      : undefined
+  } catch {
+    return
+  }
+}
 
 const invalidPayload = (message: string): never => {
   throw new TelegramAPIException(message, 400, 400)
@@ -94,10 +233,11 @@ export const getTelegramOptions = (
   carrier: unknown,
   entityText?: string,
 ): TelegramOutgoingOptions | undefined => {
-  if (!(isRecord(carrier) && isRecord(carrier.telegram))) {
+  const canonical = canonicalizeTelegramOptions(readOwnTelegramOptions(carrier))
+  if (!canonical) {
     return
   }
-  const options = telegramMessageOptionsSchema.safeParse(carrier.telegram)
+  const options = telegramMessageOptionsSchema.safeParse(canonical)
   if (!options.success) {
     return
   }
@@ -349,7 +489,12 @@ export const buildTelegramRichDrafts = (
   const intervalMs = sequence.intervalMs ?? 0
   const updates = sequence.updates ?? []
 
-  if (!Number.isSafeInteger(numericChatId)) {
+  if (
+    !(
+      NUMERIC_CHAT_ID_PATTERN.test(chatId) &&
+      Number.isSafeInteger(numericChatId)
+    )
+  ) {
     invalidPayload("Telegram rich drafts require a numeric chat id")
   }
   if (!Number.isSafeInteger(draftId) || (draftId as number) <= 0) {
@@ -373,6 +518,18 @@ export const buildTelegramRichDrafts = (
       draft_id: draftId as number,
       rich_message: serializeTelegramRichMessage(richMessage),
     })),
+  }
+}
+
+export const prepareTelegramRichOutput = (
+  props: RichPayloadProps,
+): TelegramPreparedRichOutput | undefined => {
+  try {
+    const finalPayload = buildTelegramRichMessagePayload(props)
+    const drafts = buildTelegramRichDrafts(props.chatId, props.options)
+    return { drafts, finalPayload }
+  } catch {
+    return
   }
 }
 

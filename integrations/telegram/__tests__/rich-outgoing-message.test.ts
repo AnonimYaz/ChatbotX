@@ -100,6 +100,160 @@ describe("Telegram rich outgoing manual messages", () => {
     }
   }
 
+  const expectExactLegacyFallback = async (
+    telegram: unknown,
+    sourceId = "42",
+  ) => {
+    const result = await sendManualMessage({
+      text: "Atomic legacy fallback",
+      contact: { id: "contact-atomic", sourceId },
+      contentAttributes: { telegram } as Record<string, unknown>,
+    })
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: sourceId,
+      text: "Atomic legacy fallback",
+      reply_markup: undefined,
+    })
+    expect(mocks.sendTelegramRichMessageDraft).not.toHaveBeenCalled()
+    expect(mocks.sendTelegramRichMessage).not.toHaveBeenCalled()
+    expect(result).toEqual({ messageIds: ["101"] })
+  }
+
+  test("discards the whole Telegram object without invoking hostile metadata", async () => {
+    let accessorCalls = 0
+    const accessor = {
+      richMessage: { html: "<b>Unsafe</b>" },
+      protectContent: true,
+    }
+    Object.defineProperty(accessor, "messageEffectId", {
+      enumerable: true,
+      get() {
+        accessorCalls += 1
+        return "must-not-be-read"
+      },
+    })
+    const sparseEntities = new Array(1)
+    const customEntities = Object.setPrototypeOf(
+      [{ type: "bold", offset: 0, length: 6 }],
+      Object.create(Array.prototype),
+    )
+    const cyclic: Record<string, unknown> = {
+      richMessage: { html: "unsafe" },
+      protectContent: true,
+    }
+    cyclic.linkPreviewOptions = cyclic
+    const repeatedDraft = { html: "repeated" }
+    const revoked = Proxy.revocable(
+      { richMessage: { html: "unsafe" }, protectContent: true },
+      {},
+    )
+    revoked.revoke()
+    let tooDeep: Record<string, unknown> = { type: "paragraph", text: "bottom" }
+    for (let depth = 0; depth < 80; depth += 1) {
+      tooDeep = { type: "quote", blocks: [tooDeep] }
+    }
+
+    const hostileValues: unknown[] = [
+      {
+        richMessage: { html: "unsafe" },
+        protectContent: true,
+        unknownRoot: true,
+      },
+      {
+        html: "unsafe",
+        protectContent: true,
+        linkPreviewOptions: { isDisabled: true, unknownNested: true },
+      },
+      accessor,
+      {
+        richMessage: { html: "unsafe" },
+        protectContent: true,
+        [Symbol("hidden")]: true,
+      },
+      { protectContent: true, entities: sparseEntities },
+      { protectContent: true, entities: customEntities },
+      cyclic,
+      {
+        richMessage: { html: "final" },
+        protectContent: true,
+        draftSequence: { draftId: 7, updates: [repeatedDraft, repeatedDraft] },
+      },
+      revoked.proxy,
+      new Proxy(
+        { richMessage: { html: "unsafe" }, protectContent: true },
+        {
+          ownKeys: () => {
+            throw new Error("must be contained")
+          },
+        },
+      ),
+      { richMessage: { blocks: [tooDeep] }, protectContent: true },
+      {
+        richMessage: { html: "final" },
+        protectContent: true,
+        draftSequence: {
+          draftId: 7,
+          updates: Array.from({ length: 2001 }, () => ({ html: "x" })),
+        },
+      },
+    ]
+
+    for (const telegram of hostileValues) {
+      vi.clearAllMocks()
+      await expectExactLegacyFallback(telegram)
+    }
+    expect(accessorCalls).toBe(0)
+  })
+
+  test.each([
+    "chat-name",
+    "1e2",
+    "42.5",
+    "NaN",
+  ])("falls back before any rich call for draft chat id %s", async (sourceId) => {
+    await expectExactLegacyFallback(
+      {
+        richMessage: { html: "final" },
+        protectContent: true,
+        draftSequence: {
+          draftId: 9,
+          intervalMs: 0,
+          updates: [{ html: "draft" }],
+        },
+      },
+      sourceId,
+    )
+  })
+
+  test.each([
+    ["missing id", { intervalMs: 0, updates: [{ html: "draft" }] }],
+    ["noninteger id", { draftId: 1.5, updates: [{ html: "draft" }] }],
+    [
+      "invalid interval",
+      { draftId: 1, intervalMs: -1, updates: [{ html: "draft" }] },
+    ],
+    ["empty updates", { draftId: 1, updates: [] }],
+    [
+      "invalid representation",
+      { draftId: 1, updates: [{ html: "draft", markdown: "draft" }] },
+    ],
+  ])("falls back atomically for malformed draft %s", async (_label, draftSequence) => {
+    await expectExactLegacyFallback({
+      richMessage: { html: "final" },
+      protectContent: true,
+      draftSequence,
+    })
+  })
+
+  test("validates the final rich payload before sending any valid draft", async () => {
+    await expectExactLegacyFallback({
+      richMessage: { blocks: [{ type: "thinking", text: "not final-safe" }] },
+      protectContent: true,
+      draftSequence: { draftId: 9, updates: [{ html: "valid draft" }] },
+    })
+  })
+
   test("preserves legacy text, keyboard, attachment payloads, and order when options are absent", async () => {
     const result = await sendManualMessage({
       text: "Legacy payload",

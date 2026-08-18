@@ -73,6 +73,102 @@ describe("Telegram rich flow steps", () => {
     }
   }
 
+  const expectExactLegacyFallback = async (
+    telegram: unknown,
+    sourceId = "42",
+  ) => {
+    const result = await sendStep(
+      {
+        id: "atomic-flow",
+        stepType: "sendText",
+        text: "Atomic flow fallback",
+        buttons: [],
+        telegram,
+      },
+      undefined,
+      { id: "contact-atomic", sourceId },
+    )
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: sourceId,
+      text: "Atomic flow fallback",
+    })
+    expect(mocks.sendTelegramRichMessageDraft).not.toHaveBeenCalled()
+    expect(mocks.sendTelegramRichMessage).not.toHaveBeenCalled()
+    expect(result).toEqual({ messageIds: ["201"] })
+  }
+
+  test("fails closed at the flow production seam without invoking hostile metadata", async () => {
+    let accessorCalls = 0
+    const accessor = { richMessage: { html: "unsafe" }, protectContent: true }
+    Object.defineProperty(accessor, "disableNotification", {
+      enumerable: true,
+      get() {
+        accessorCalls += 1
+        return true
+      },
+    })
+    const repeated = { html: "same identity" }
+    const revoked = Proxy.revocable(
+      { richMessage: { html: "unsafe" }, protectContent: true },
+      {},
+    )
+    revoked.revoke()
+    const hostileValues: unknown[] = [
+      { richMessage: { html: "unsafe", extra: true }, protectContent: true },
+      accessor,
+      {
+        richMessage: { html: "unsafe" },
+        protectContent: true,
+        [Symbol("hidden")]: true,
+      },
+      { richMessage: { blocks: new Array(1) }, protectContent: true },
+      {
+        richMessage: { html: "final" },
+        protectContent: true,
+        draftSequence: { draftId: 1, updates: [repeated, repeated] },
+      },
+      revoked.proxy,
+      new Proxy(
+        { richMessage: { html: "unsafe" }, protectContent: true },
+        {
+          getPrototypeOf: () => {
+            throw new Error("must be contained")
+          },
+        },
+      ),
+    ]
+
+    for (const telegram of hostileValues) {
+      vi.clearAllMocks()
+      await expectExactLegacyFallback(telegram)
+    }
+    expect(accessorCalls).toBe(0)
+  })
+
+  test.each([
+    "chat-name",
+    "1e2",
+    "42.5",
+  ])("falls back before any flow rich call for draft chat id %s", async (sourceId) => {
+    await expectExactLegacyFallback(
+      {
+        richMessage: { html: "final" },
+        protectContent: true,
+        draftSequence: { draftId: 4, updates: [{ html: "draft" }] },
+      },
+      sourceId,
+    )
+  })
+
+  test("prevalidates every flow draft and final payload before the first call", async () => {
+    await expectExactLegacyFallback({
+      richMessage: { blocks: [{ type: "thinking", text: "invalid final" }] },
+      protectContent: true,
+      draftSequence: { draftId: 4, updates: [{ html: "valid draft" }] },
+    })
+  })
+
   test("keeps legacy converter payloads deeply equal when Telegram options are absent", () => {
     const baseData = { contact, flowId: "flow-1" }
 

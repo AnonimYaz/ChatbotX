@@ -44,12 +44,12 @@ import { convertFlowStepQuickReply } from "./send-quick-reply"
 import { convertFlowStepText } from "./send-text"
 import {
   buildTelegramMediaPayload,
-  buildTelegramRichDrafts,
-  buildTelegramRichMessagePayload,
   buildTelegramTextPayload,
   getTelegramOptions,
   isGifAttachment,
+  prepareTelegramRichOutput,
   type TelegramOutgoingOptions,
+  type TelegramPreparedRichOutput,
 } from "./telegram-options"
 
 type TelegramReplyMarkup =
@@ -65,32 +65,26 @@ const wait = async (durationMs: number): Promise<void> => {
 
 const sendRichOutput = async (props: {
   auth: TelegramAuthValue
-  chatId: string
-  includeReplyMarkup: boolean
-  options: TelegramOutgoingOptions
-  replyMarkup: TelegramReplyMarkup
+  prepared: TelegramPreparedRichOutput
 }): Promise<number> => {
-  const { auth, chatId, includeReplyMarkup, options, replyMarkup } = props
-  const drafts = buildTelegramRichDrafts(chatId, options)
+  const { auth, prepared } = props
 
-  for (const [index, payload] of drafts.payloads.entries()) {
+  for (const [index, payload] of prepared.drafts.payloads.entries()) {
     await sendTelegramRichMessageDraft(
       auth,
       payload as Parameters<typeof sendTelegramRichMessageDraft>[1],
     )
-    if (drafts.intervalMs > 0 && index < drafts.payloads.length - 1) {
-      await wait(drafts.intervalMs)
+    if (
+      prepared.drafts.intervalMs > 0 &&
+      index < prepared.drafts.payloads.length - 1
+    ) {
+      await wait(prepared.drafts.intervalMs)
     }
   }
 
   return await sendTelegramRichMessage(
     auth,
-    buildTelegramRichMessagePayload({
-      chatId,
-      options,
-      replyMarkup,
-      includeReplyMarkup,
-    }) as Parameters<typeof sendTelegramRichMessage>[1],
+    prepared.finalPayload as Parameters<typeof sendTelegramRichMessage>[1],
   )
 }
 
@@ -121,21 +115,30 @@ export const sendMessage: MessageHandlers<TelegramAuthValue>["sendMessage"] =
     const messageIds: string[] = []
 
     try {
-      const options = getTelegramOptions(
+      let options = getTelegramOptions(
         message.contentAttributes,
         message.text ?? "",
       )
       const buttons = (quickReplies ?? []).map(buildCanonicalInlineButton)
-      const replyMarkup = buildKeyboard(buttons, options)
-
-      if (message.contentType === contentTypes.enum.text) {
-        if (options?.richMessage) {
-          const messageId = await sendRichOutput({
-            auth: ctx.auth,
+      let replyMarkup = buildKeyboard(buttons, options)
+      const preparedRichOutput = options?.richMessage
+        ? prepareTelegramRichOutput({
             chatId,
             options,
             replyMarkup,
             includeReplyMarkup: buttons.length > 0,
+          })
+        : undefined
+      if (options?.richMessage && !preparedRichOutput) {
+        options = undefined
+        replyMarkup = buildKeyboard(buttons)
+      }
+
+      if (message.contentType === contentTypes.enum.text) {
+        if (options?.richMessage && preparedRichOutput) {
+          const messageId = await sendRichOutput({
+            auth: ctx.auth,
+            prepared: preparedRichOutput,
           })
           messageIds.push(String(messageId))
         } else if (message.text || options?.html !== undefined) {
@@ -263,12 +266,32 @@ export const sendFlowStep: MessageHandlers<TelegramAuthValue>["sendFlowStep"] =
                 buildCanonicalInlineButton,
               ),
             ]
-            const messageId = await sendRichOutput({
-              auth: ctx.auth,
+            const replyMarkup = buildKeyboard(buttons, options)
+            const prepared = prepareTelegramRichOutput({
               chatId,
               options,
-              replyMarkup: buildKeyboard(buttons, options),
+              replyMarkup,
               includeReplyMarkup: buttons.length > 0,
+            })
+            if (!prepared) {
+              const legacyReplyMarkup = buildKeyboard(buttons)
+              const legacyPayload: Record<string, unknown> = {
+                chat_id: chatId,
+                text: step.text,
+              }
+              if (buttons.length > 0) {
+                legacyPayload.reply_markup = legacyReplyMarkup
+              }
+              const messageId = await sendTelegramMessage(
+                ctx.auth,
+                legacyPayload as Parameters<typeof sendTelegramMessage>[1],
+              )
+              messageIds.push(String(messageId))
+              break
+            }
+            const messageId = await sendRichOutput({
+              auth: ctx.auth,
+              prepared,
             })
             messageIds.push(String(messageId))
           } else {
