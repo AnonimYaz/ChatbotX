@@ -1,6 +1,11 @@
 import { z } from "zod"
 
 const nonEmptyStringSchema = z.string().trim().min(1)
+const nonBlankTextSchema = z
+  .string()
+  .refine((value) => value.trim().length > 0, {
+    message: "Text must contain at least one non-whitespace character",
+  })
 
 export const telegramMessageEntityTypes = z.enum([
   "mention",
@@ -35,48 +40,64 @@ export const telegramUserSchema = z.object({
 })
 export type TelegramUser = z.infer<typeof telegramUserSchema>
 
-export const telegramMessageEntitySchema = z
-  .object({
-    type: telegramMessageEntityTypes,
-    offset: z.number().int().nonnegative(),
-    length: z.number().int().positive(),
-    url: z.url().optional(),
-    user: telegramUserSchema.optional(),
+const telegramMessageEntityRangeShape = {
+  offset: z.number().int().nonnegative(),
+  length: z.number().int().positive(),
+}
+
+const exactTelegramMessageEntitySchema = <
+  const Type extends TelegramMessageEntityType,
+>(
+  type: Type,
+) =>
+  z.strictObject({
+    type: z.literal(type),
+    ...telegramMessageEntityRangeShape,
+  })
+
+export const telegramMessageEntitySchema = z.discriminatedUnion("type", [
+  exactTelegramMessageEntitySchema("mention"),
+  exactTelegramMessageEntitySchema("hashtag"),
+  exactTelegramMessageEntitySchema("cashtag"),
+  exactTelegramMessageEntitySchema("bot_command"),
+  exactTelegramMessageEntitySchema("url"),
+  exactTelegramMessageEntitySchema("email"),
+  exactTelegramMessageEntitySchema("phone_number"),
+  exactTelegramMessageEntitySchema("bold"),
+  exactTelegramMessageEntitySchema("italic"),
+  exactTelegramMessageEntitySchema("underline"),
+  exactTelegramMessageEntitySchema("strikethrough"),
+  exactTelegramMessageEntitySchema("spoiler"),
+  exactTelegramMessageEntitySchema("blockquote"),
+  exactTelegramMessageEntitySchema("expandable_blockquote"),
+  exactTelegramMessageEntitySchema("code"),
+  z.strictObject({
+    type: z.literal("pre"),
+    ...telegramMessageEntityRangeShape,
     language: nonEmptyStringSchema.optional(),
-    customEmojiId: nonEmptyStringSchema.optional(),
-    unixTime: z.number().int().optional(),
+  }),
+  z.strictObject({
+    type: z.literal("text_link"),
+    ...telegramMessageEntityRangeShape,
+    url: z.url(),
+  }),
+  z.strictObject({
+    type: z.literal("text_mention"),
+    ...telegramMessageEntityRangeShape,
+    user: telegramUserSchema,
+  }),
+  z.strictObject({
+    type: z.literal("custom_emoji"),
+    ...telegramMessageEntityRangeShape,
+    customEmojiId: nonEmptyStringSchema,
+  }),
+  z.strictObject({
+    type: z.literal("date_time"),
+    ...telegramMessageEntityRangeShape,
+    unixTime: z.number().int(),
     dateTimeFormat: nonEmptyStringSchema.optional(),
-  })
-  .superRefine((entity, ctx) => {
-    if (entity.type === "text_link" && entity.url === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        message: "text_link entities require a URL",
-        path: ["url"],
-      })
-    }
-    if (entity.type === "text_mention" && entity.user === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        message: "text_mention entities require a user",
-        path: ["user"],
-      })
-    }
-    if (entity.type === "custom_emoji" && entity.customEmojiId === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        message: "custom_emoji entities require a custom emoji ID",
-        path: ["customEmojiId"],
-      })
-    }
-    if (entity.type === "date_time" && entity.unixTime === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        message: "date_time entities require a Unix time",
-        path: ["unixTime"],
-      })
-    }
-  })
+  }),
+])
 export type TelegramMessageEntity = z.infer<typeof telegramMessageEntitySchema>
 
 type TelegramEntityRange = Pick<TelegramMessageEntity, "offset" | "length">
@@ -96,7 +117,7 @@ export const validateTelegramEntityRanges = (
 
 export const telegramMessageBlockSchema = z
   .object({
-    text: nonEmptyStringSchema,
+    text: nonBlankTextSchema,
     entities: z.array(telegramMessageEntitySchema),
   })
   .superRefine((block, ctx) => {
@@ -112,8 +133,8 @@ export type TelegramMessageBlock = z.infer<typeof telegramMessageBlockSchema>
 
 export const telegramRichMessageSchema = z
   .object({
-    html: nonEmptyStringSchema.optional(),
-    markdown: nonEmptyStringSchema.optional(),
+    html: nonBlankTextSchema.optional(),
+    markdown: nonBlankTextSchema.optional(),
     blocks: z.array(telegramMessageBlockSchema).min(1).optional(),
   })
   .refine(
@@ -126,7 +147,7 @@ export type TelegramRichMessage = z.infer<typeof telegramRichMessageSchema>
 
 export const telegramMessageOptionsSchema = z
   .object({
-    html: nonEmptyStringSchema.optional(),
+    html: nonBlankTextSchema.optional(),
     entities: z.array(telegramMessageEntitySchema).optional(),
   })
   .refine(
