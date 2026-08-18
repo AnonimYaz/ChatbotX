@@ -5,13 +5,18 @@ import type {
   TelegramApiResponse,
   TelegramAuthValue,
   TelegramBotInfo,
+  TelegramGetCustomEmojiStickersRequest,
   TelegramGetFileResponse,
+  TelegramSendAnimationRequest,
   TelegramSendAudioRequest,
   TelegramSendChatActionRequest,
   TelegramSendDocumentRequest,
   TelegramSendMessageRequest,
   TelegramSendPhotoRequest,
+  TelegramSendRichMessageDraftRequest,
+  TelegramSendRichMessageRequest,
   TelegramSendVideoRequest,
+  TelegramSticker,
 } from "../schema"
 
 export const sendTelegramMessage = (
@@ -72,6 +77,59 @@ export const sendTelegramVideo = (
       TelegramApiResponse<{ message_id: number }>
     >("sendVideo", { json: payload })
     return response.result.message_id
+  })
+
+export const sendTelegramAnimation = (
+  auth: TelegramAuthValue,
+  payload: TelegramSendAnimationRequest,
+): Promise<number> =>
+  rescue("sendAnimation", async () => {
+    const client = createTelegramClient(auth.secretText)
+    const response = await client.post<
+      TelegramApiResponse<{ message_id: number }>
+    >("sendAnimation", { json: payload })
+    return response.result.message_id
+  })
+
+export const sendTelegramRichMessage = (
+  auth: TelegramAuthValue,
+  payload: TelegramSendRichMessageRequest,
+): Promise<number> =>
+  rescue("sendRichMessage", async () => {
+    const client = createTelegramClient(auth.secretText)
+    const response = await client.post<
+      TelegramApiResponse<{ message_id: number }>
+    >("sendRichMessage", { json: payload })
+    return response.result.message_id
+  })
+
+export const sendTelegramRichMessageDraft = (
+  auth: TelegramAuthValue,
+  payload: TelegramSendRichMessageDraftRequest,
+): Promise<boolean> =>
+  rescue("sendRichMessageDraft", async () => {
+    const client = createTelegramClient(auth.secretText)
+    const response = await client.post<TelegramApiResponse<boolean>>(
+      "sendRichMessageDraft",
+      { json: payload },
+    )
+    return response.result
+  })
+
+export const getCustomEmojiStickers = (
+  auth: TelegramAuthValue,
+  customEmojiIds: string[],
+): Promise<TelegramSticker[]> =>
+  rescue("getCustomEmojiStickers", async () => {
+    const client = createTelegramClient(auth.secretText)
+    const payload = {
+      custom_emoji_ids: customEmojiIds,
+    } satisfies TelegramGetCustomEmojiStickersRequest
+    const response = await client.post<TelegramApiResponse<TelegramSticker[]>>(
+      "getCustomEmojiStickers",
+      { json: payload },
+    )
+    return response.result
   })
 
 export const sendChatAction = (

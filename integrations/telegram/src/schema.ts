@@ -1,3 +1,8 @@
+import type {
+  TelegramInputRichBlock,
+  TelegramInputRichMessageMedia,
+  TelegramMessageEntityType,
+} from "@chatbotx.io/flow-config"
 import type { BaseConfig, SecretTextAuthValue } from "@chatbotx.io/sdk"
 import { z } from "zod"
 
@@ -67,6 +72,9 @@ export const telegramStickerSchema = z.object({
   file_unique_id: z.string(),
   width: z.number(),
   height: z.number(),
+  type: z.string().optional(),
+  emoji: z.string().optional(),
+  custom_emoji_id: z.string().optional(),
 })
 export type TelegramSticker = z.infer<typeof telegramStickerSchema>
 
@@ -103,50 +111,192 @@ export type TelegramUpdate = z.infer<typeof telegramUpdateSchema>
 
 // ─── Outgoing message types ───────────────────────────────────────────────────
 
+export type TelegramParseMode = "HTML" | "Markdown" | "MarkdownV2"
+
+type TelegramMessageEntityBase = {
+  offset: number
+  length: number
+}
+
+type TelegramSimpleMessageEntityType = Exclude<
+  TelegramMessageEntityType,
+  "custom_emoji" | "date_time" | "pre" | "text_link" | "text_mention"
+>
+
+export type TelegramMessageEntity = TelegramMessageEntityBase &
+  (
+    | { type: TelegramSimpleMessageEntityType }
+    | { type: "text_link"; url: string }
+    | { type: "text_mention"; user: TelegramUser }
+    | { type: "pre"; language?: string }
+    | { type: "custom_emoji"; custom_emoji_id: string }
+    | { type: "date_time"; unix_time: number; date_time_format?: string }
+  )
+
+export type TelegramLinkPreviewOptions = {
+  is_disabled?: boolean
+  url?: string
+  prefer_small_media?: boolean
+  prefer_large_media?: boolean
+  show_above_text?: boolean
+}
+
+export type TelegramButtonStyle = "danger" | "primary" | "success"
+
 export type TelegramInlineKeyboardButton = {
   text: string
   callback_data?: string
   url?: string
+  icon_custom_emoji_id?: string
+  style?: TelegramButtonStyle
 }
 
 export type TelegramInlineKeyboardMarkup = {
   inline_keyboard: TelegramInlineKeyboardButton[][]
 }
 
-export type TelegramSendMessageRequest = {
-  chat_id: number | string
+export type TelegramKeyboardButton = {
   text: string
-  parse_mode?: "HTML" | "Markdown" | "MarkdownV2"
-  reply_markup?: TelegramInlineKeyboardMarkup
+  icon_custom_emoji_id?: string
+  style?: TelegramButtonStyle
 }
 
-export type TelegramSendPhotoRequest = {
-  chat_id: number | string
-  photo: string
-  caption?: string
-  parse_mode?: "HTML" | "Markdown" | "MarkdownV2"
-  reply_markup?: TelegramInlineKeyboardMarkup
+export type TelegramReplyKeyboardMarkup = {
+  keyboard: TelegramKeyboardButton[][]
+  is_persistent?: boolean
+  resize_keyboard?: boolean
+  one_time_keyboard?: boolean
+  input_field_placeholder?: string
+  selective?: boolean
 }
 
-export type TelegramSendDocumentRequest = {
-  chat_id: number | string
-  document: string
-  caption?: string
-  reply_markup?: TelegramInlineKeyboardMarkup
+export type TelegramReplyMarkup =
+  | TelegramInlineKeyboardMarkup
+  | TelegramReplyKeyboardMarkup
+
+type TelegramTextFormatting =
+  | {
+      parse_mode?: TelegramParseMode
+      entities?: never
+    }
+  | {
+      parse_mode?: never
+      entities?: TelegramMessageEntity[]
+    }
+
+type TelegramCaptionFormatting =
+  | {
+      parse_mode?: TelegramParseMode
+      caption_entities?: never
+    }
+  | {
+      parse_mode?: never
+      caption_entities?: TelegramMessageEntity[]
+    }
+
+type TelegramDeliveryOptions = {
+  disable_notification?: boolean
+  protect_content?: boolean
+  message_effect_id?: string
+  reply_markup?: TelegramReplyMarkup
 }
 
-export type TelegramSendAudioRequest = {
-  chat_id: number | string
-  audio: string
-  caption?: string
-  reply_markup?: TelegramInlineKeyboardMarkup
+export type TelegramSendMessageRequest = TelegramTextFormatting &
+  TelegramDeliveryOptions & {
+    chat_id: number | string
+    text: string
+    link_preview_options?: TelegramLinkPreviewOptions
+  }
+
+export type TelegramSendPhotoRequest = TelegramCaptionFormatting &
+  TelegramDeliveryOptions & {
+    chat_id: number | string
+    photo: string
+    caption?: string
+    show_caption_above_media?: boolean
+    has_spoiler?: boolean
+  }
+
+export type TelegramSendDocumentRequest = TelegramCaptionFormatting &
+  TelegramDeliveryOptions & {
+    chat_id: number | string
+    document: string
+    caption?: string
+  }
+
+export type TelegramSendAudioRequest = TelegramCaptionFormatting &
+  TelegramDeliveryOptions & {
+    chat_id: number | string
+    audio: string
+    caption?: string
+  }
+
+export type TelegramSendVideoRequest = TelegramCaptionFormatting &
+  TelegramDeliveryOptions & {
+    chat_id: number | string
+    video: string
+    caption?: string
+    show_caption_above_media?: boolean
+    has_spoiler?: boolean
+  }
+
+export type TelegramSendAnimationRequest = TelegramCaptionFormatting &
+  TelegramDeliveryOptions & {
+    chat_id: number | string
+    animation: string
+    caption?: string
+    show_caption_above_media?: boolean
+    has_spoiler?: boolean
+  }
+
+type TelegramInputRichMessageCommon = {
+  is_rtl?: boolean
+  skip_entity_detection?: boolean
+  media?: TelegramInputRichMessageMedia[]
 }
 
-export type TelegramSendVideoRequest = {
+type TelegramInputRichMessageRepresentation =
+  | {
+      html: string
+      markdown?: never
+      blocks?: never
+    }
+  | {
+      html?: never
+      markdown: string
+      blocks?: never
+    }
+  | {
+      html?: never
+      markdown?: never
+      blocks: TelegramInputRichBlock[]
+    }
+
+export type TelegramInputRichMessage = TelegramInputRichMessageCommon &
+  TelegramInputRichMessageRepresentation
+
+export type TelegramSendRichMessageRequest = {
+  business_connection_id?: string
   chat_id: number | string
-  video: string
-  caption?: string
-  reply_markup?: TelegramInlineKeyboardMarkup
+  message_thread_id?: number
+  direct_messages_topic_id?: number
+  rich_message: TelegramInputRichMessage
+  disable_notification?: boolean
+  protect_content?: boolean
+  allow_paid_broadcast?: boolean
+  message_effect_id?: string
+  reply_markup?: TelegramReplyMarkup
+}
+
+export type TelegramSendRichMessageDraftRequest = {
+  chat_id: number
+  message_thread_id?: number
+  draft_id: number
+  rich_message: TelegramInputRichMessage
+}
+
+export type TelegramGetCustomEmojiStickersRequest = {
+  custom_emoji_ids: string[]
 }
 
 export type TelegramSendChatActionRequest = {
