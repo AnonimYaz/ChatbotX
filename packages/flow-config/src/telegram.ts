@@ -462,7 +462,8 @@ type TelegramRichBlockInspectionEntry = {
 }
 
 type TelegramRichValueInspectionEntry = {
-  objectDepth: number
+  formattingDepth: number
+  inspectFormattingDepth: boolean
   path: TelegramJsonPath
   textual: boolean
   value: unknown
@@ -477,6 +478,44 @@ const telegramTextPropertyNames = new Set([
   "title",
 ])
 
+const telegramInputFileReferencePropertyNames = new Set([
+  "cover",
+  "media",
+  "thumbnail",
+])
+
+const telegramRichBlockTypeNames = new Set<string>(
+  telegramRichBlockTypes.options,
+)
+
+const telegramRichTextTypeNames = new Set([
+  "bold",
+  "italic",
+  "underline",
+  "strikethrough",
+  "spoiler",
+  "date_time",
+  "text_mention",
+  "subscript",
+  "superscript",
+  "marked",
+  "code",
+  "custom_emoji",
+  "mathematical_expression",
+  "url",
+  "email_address",
+  "phone_number",
+  "bank_card_number",
+  "mention",
+  "hashtag",
+  "cashtag",
+  "bot_command",
+  "anchor",
+  "anchor_link",
+  "reference",
+  "reference_link",
+])
+
 const countUnicodeCodePoints = (value: string): number =>
   Array.from(value).length
 
@@ -484,6 +523,21 @@ const isTelegramJsonObject = (
   value: unknown,
 ): value is { [key: string]: unknown } =>
   value !== null && typeof value === "object" && !Array.isArray(value)
+
+const isTelegramFormattingWrapper = (value: {
+  [key: string]: unknown
+}): boolean =>
+  typeof value.type === "string" &&
+  (telegramRichBlockTypeNames.has(value.type) ||
+    telegramRichTextTypeNames.has(value.type))
+
+const isTelegramTextProperty = (
+  object: { [key: string]: unknown },
+  key: string,
+): boolean =>
+  telegramTextPropertyNames.has(key) ||
+  (key === "alternative_text" && object.type === "custom_emoji") ||
+  (key === "expression" && object.type === "mathematical_expression")
 
 const inspectTelegramRichBlocks = (
   blocks: readonly unknown[],
@@ -603,7 +657,8 @@ const inspectTelegramRichValues = (
     if (Array.isArray(entry.value)) {
       for (let index = entry.value.length - 1; index >= 0; index -= 1) {
         entries.push({
-          objectDepth: entry.objectDepth,
+          formattingDepth: entry.formattingDepth,
+          inspectFormattingDepth: entry.inspectFormattingDepth,
           path: [...entry.path, index],
           textual: entry.textual,
           value: entry.value[index],
@@ -616,8 +671,12 @@ const inspectTelegramRichValues = (
       continue
     }
 
-    const objectDepth = entry.objectDepth + 1
-    maxDepth = Math.max(maxDepth, objectDepth)
+    const formattingDepth =
+      entry.formattingDepth +
+      (entry.inspectFormattingDepth && isTelegramFormattingWrapper(entry.value)
+        ? 1
+        : 0)
+    maxDepth = Math.max(maxDepth, formattingDepth)
 
     const objectEntries = Object.entries(entry.value)
     for (let index = objectEntries.length - 1; index >= 0; index -= 1) {
@@ -629,7 +688,7 @@ const inspectTelegramRichValues = (
       const path = [...entry.path, key]
 
       if (
-        key === "media" &&
+        telegramInputFileReferencePropertyNames.has(key) &&
         typeof value === "string" &&
         value.startsWith("attach://") &&
         !attachMediaPath
@@ -638,9 +697,10 @@ const inspectTelegramRichValues = (
       }
 
       entries.push({
-        objectDepth,
+        formattingDepth,
+        inspectFormattingDepth: entry.inspectFormattingDepth,
         path,
-        textual: telegramTextPropertyNames.has(key),
+        textual: isTelegramTextProperty(entry.value, key),
         value,
       })
     }
@@ -699,7 +759,8 @@ const createTelegramRichMessageSchema = ({
       const valueEntries: TelegramRichValueInspectionEntry[] = []
       if (message.blocks) {
         valueEntries.push({
-          objectDepth: 0,
+          formattingDepth: 0,
+          inspectFormattingDepth: true,
           path: ["blocks"],
           textual: false,
           value: message.blocks,
@@ -731,7 +792,8 @@ const createTelegramRichMessageSchema = ({
 
       if (message.media) {
         valueEntries.push({
-          objectDepth: 0,
+          formattingDepth: 0,
+          inspectFormattingDepth: false,
           path: ["media"],
           textual: false,
           value: message.media,

@@ -73,6 +73,33 @@ const paragraphWithRichTextDepth = (depth: number) => {
   return paragraphBlock(text)
 }
 
+const paragraphWithTextMentionDepth = (depth: number) => {
+  let text: unknown = {
+    type: "text_mention",
+    text: "Hello",
+    user: { id: 42, is_bot: false, first_name: "Ada" },
+  }
+
+  for (let level = 2; level < depth; level += 1) {
+    text = { type: "bold", text }
+  }
+
+  return paragraphBlock(text)
+}
+
+const nestedProviderMetadata = (depth: number): unknown => {
+  let metadata: unknown = {
+    endpoint: "https://cdn.example.com",
+    name: "example-cdn",
+  }
+
+  for (let level = 0; level < depth; level += 1) {
+    metadata = { provider: metadata }
+  }
+
+  return metadata
+}
+
 const mediaItem = (
   id: string,
   type = "photo",
@@ -575,6 +602,86 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     ).toBe(false)
   })
 
+  it("counts custom emoji alternative text without counting its ID", () => {
+    const customEmojiId = "emoji-id-".repeat(
+      TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS,
+    )
+    const messageWithAlternativeText = (alternativeText: string) => ({
+      blocks: [
+        paragraphBlock({
+          type: "custom_emoji",
+          custom_emoji_id: customEmojiId,
+          alternative_text: alternativeText,
+        }),
+      ],
+    })
+    const atLimit = "😀".repeat(TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS)
+
+    expect(
+      telegramRichMessageSchema.safeParse(messageWithAlternativeText(atLimit))
+        .success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse(
+        messageWithAlternativeText(`${atLimit}😀`),
+      ).success,
+    ).toBe(false)
+  })
+
+  it("counts mathematical expressions in inline and block contexts", () => {
+    const atLimit = "😀".repeat(TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS)
+    const cases = [
+      (expression: string) => [
+        paragraphBlock({ type: "mathematical_expression", expression }),
+      ],
+      (expression: string) => [{ type: "mathematical_expression", expression }],
+    ]
+
+    for (const blocksWithExpression of cases) {
+      expect(
+        telegramRichMessageSchema.safeParse({
+          blocks: blocksWithExpression(atLimit),
+        }).success,
+      ).toBe(true)
+      expect(
+        telegramRichMessageSchema.safeParse({
+          blocks: blocksWithExpression(`${atLimit}😀`),
+        }).success,
+      ).toBe(false)
+    }
+  })
+
+  it("enforces the exact mixed-leaf text limit without counting IDs or URLs", () => {
+    const customEmojiId = "emoji-id-".repeat(
+      TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS,
+    )
+    const url = `https://example.com/${"u".repeat(
+      TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS,
+    )}`
+    const baseText = "a".repeat(TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS - 4)
+    const mixedBlocks = (blockExpression: string) => [
+      paragraphBlock([
+        baseText,
+        {
+          type: "custom_emoji",
+          custom_emoji_id: customEmojiId,
+          alternative_text: "😀",
+        },
+        { type: "mathematical_expression", expression: "x" },
+        { type: "url", text: "y", url },
+      ]),
+      { type: "mathematical_expression", expression: blockExpression },
+    ]
+
+    expect(
+      telegramRichMessageSchema.safeParse({ blocks: mixedBlocks("z") }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({ blocks: mixedBlocks("z😀") })
+        .success,
+    ).toBe(false)
+  })
+
   it("accepts 500 top-level blocks and rejects 501", () => {
     const atLimit = Array.from(
       { length: TELEGRAM_RICH_MESSAGE_MAX_BLOCKS },
@@ -671,6 +778,70 @@ describe("Telegram Rich Message limits and draft contracts", () => {
         ],
       }).success,
     ).toBe(false)
+  })
+
+  it("does not count a text mention user as a formatting wrapper", () => {
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [
+          paragraphWithTextMentionDepth(
+            TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH,
+          ),
+        ],
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [
+          paragraphWithTextMentionDepth(
+            TELEGRAM_RICH_MESSAGE_MAX_NESTING_DEPTH + 1,
+          ),
+        ],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("does not count container, InputMedia, or provider objects as formatting depth", () => {
+    const value = {
+      blocks: [
+        {
+          ...paragraphBlock(),
+          metadata: nestedProviderMetadata(32),
+        },
+        {
+          type: "list",
+          items: [
+            {
+              blocks: [{ type: "divider" }],
+              provider: nestedProviderMetadata(32),
+            },
+          ],
+        },
+        {
+          type: "table",
+          cells: [
+            [
+              {
+                provider: nestedProviderMetadata(32),
+                text: "Cell",
+              },
+            ],
+          ],
+        },
+      ],
+      media: [
+        {
+          id: "photo_1",
+          media: {
+            type: "photo",
+            media: "https://example.com/photo.jpg",
+            provider: nestedProviderMetadata(32),
+          },
+        },
+      ],
+    }
+
+    expect(telegramRichMessageSchema.safeParse(value).success).toBe(true)
   })
 
   it("accepts 20 table columns and rejects 21", () => {
@@ -773,6 +944,77 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     expect(telegramRichMessageSchema.parse(value)).toEqual(value)
   })
 
+  it("rejects dangerous own property keys in Rich Message JSON", () => {
+    for (const key of ["__proto__", "prototype", "constructor"]) {
+      const metadata = JSON.parse(`{"${key}":{"polluted":true}}`) as unknown
+      const result = telegramRichMessageSchema.safeParse({
+        blocks: [{ ...paragraphBlock(), metadata }],
+      })
+
+      expect(result.success, key).toBe(false)
+      if (!result.success) {
+        expect(
+          result.error.issues.some((issue) => issue.path.includes(key)),
+          key,
+        ).toBe(true)
+      }
+    }
+  })
+
+  it("rejects non-JSON values in Rich Message extension fields", () => {
+    const cases = [
+      ["undefined", undefined],
+      ["function", () => "not JSON"],
+      ["symbol", Symbol("not-json")],
+      ["bigint", BigInt(1)],
+      ["NaN", Number.NaN],
+      ["Infinity", Number.POSITIVE_INFINITY],
+      ["negative Infinity", Number.NEGATIVE_INFINITY],
+    ] as const
+
+    for (const [name, metadata] of cases) {
+      expect(
+        telegramRichMessageSchema.safeParse({
+          blocks: [{ ...paragraphBlock(), metadata }],
+        }).success,
+        name,
+      ).toBe(false)
+    }
+  })
+
+  it("rejects circular Rich Message extension fields", () => {
+    const metadata: Record<string, unknown> = {}
+    metadata.self = metadata
+
+    expect(
+      telegramRichMessageSchema.safeParse({
+        blocks: [{ ...paragraphBlock(), metadata }],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("round-trips valid unknown JSON fields", () => {
+    const value = {
+      blocks: [
+        {
+          ...paragraphBlock(),
+          metadata: {
+            enabled: true,
+            fallback: null,
+            retries: 3,
+            tags: ["telegram", 7, false, { nested: "value" }],
+          },
+          provider: {
+            endpoint: "https://cdn.example.com",
+            name: "example-cdn",
+          },
+        },
+      ],
+    }
+
+    expect(telegramRichMessageSchema.parse(value)).toEqual(value)
+  })
+
   it("allows thinking blocks only in drafts, including when nested", () => {
     const cases = [
       { blocks: [{ type: "thinking", text: "Thinking" }] },
@@ -791,28 +1033,55 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     }
   })
 
-  it("rejects attach media references from drafts at any depth", () => {
-    const direct = {
-      blocks: [paragraphBlock()],
-      media: [mediaItem("photo_1", "photo", "attach://photo")],
-    }
-    const nested = {
-      blocks: [
-        detailsBlock([
-          detailsBlock([
-            {
-              type: "photo",
-              photo: { type: "photo", media: "attach://photo" },
+  it("rejects attach references in official InputFile keys from drafts recursively", () => {
+    for (const key of ["media", "thumbnail", "cover"]) {
+      const value = {
+        blocks: [
+          {
+            ...paragraphBlock(),
+            metadata: {
+              provider: {
+                inputFile: { [key]: `attach://${key}` },
+              },
             },
-          ]),
-        ]),
+          },
+        ],
+      }
+
+      expect(telegramRichMessageSchema.safeParse(value).success, key).toBe(true)
+      expect(telegramRichDraftMessageSchema.safeParse(value).success, key).toBe(
+        false,
+      )
+    }
+  })
+
+  it("allows attach references in final InputMedia objects", () => {
+    const value = {
+      blocks: [paragraphBlock()],
+      media: [
+        {
+          id: "photo_1",
+          media: {
+            type: "photo",
+            media: "attach://photo",
+            thumbnail: "attach://thumbnail",
+            cover: "attach://cover",
+          },
+        },
       ],
     }
 
-    expect(telegramRichMessageSchema.safeParse(direct).success).toBe(true)
-    expect(telegramRichDraftMessageSchema.safeParse(direct).success).toBe(false)
-    expect(telegramRichMessageSchema.safeParse(nested).success).toBe(true)
-    expect(telegramRichDraftMessageSchema.safeParse(nested).success).toBe(false)
+    expect(telegramRichMessageSchema.safeParse(value).success).toBe(true)
+    expect(telegramRichDraftMessageSchema.safeParse(value).success).toBe(false)
+  })
+
+  it("allows literal attach text in drafts and final messages", () => {
+    const value = {
+      blocks: [paragraphBlock("Upload with attach://filename")],
+    }
+
+    expect(telegramRichMessageSchema.safeParse(value).success).toBe(true)
+    expect(telegramRichDraftMessageSchema.safeParse(value).success).toBe(true)
   })
 
   it("keeps exactly one html, markdown, or blocks representation in drafts", () => {
