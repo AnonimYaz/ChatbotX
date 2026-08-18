@@ -1637,6 +1637,7 @@ const telegramRichObjectKnownKeys = new Set([
   "latitude",
   "length",
   "live_period",
+  "location",
   "longitude",
   "media",
   "mime_type",

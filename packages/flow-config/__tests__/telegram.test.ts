@@ -1945,6 +1945,22 @@ describe("Telegram official RichBlock contexts", () => {
     )
   })
 
+  it("reserves map location from wrong block arms", () => {
+    const map = {
+      height: 300,
+      location,
+      type: "map",
+      width: 400,
+      zoom: 13,
+    }
+    const dividerWithLocation = { type: "divider", location }
+
+    expect(telegramFinalInputRichBlockSchema.safeParse(map).success).toBe(true)
+    expect(
+      telegramFinalInputRichBlockSchema.safeParse(dividerWithLocation).success,
+    ).toBe(false)
+  })
+
   it("enforces required fields, exact true flags, bounds, and reserved keys", () => {
     expect(
       telegramFinalInputRichBlockSchema.safeParse({ type: "paragraph" })

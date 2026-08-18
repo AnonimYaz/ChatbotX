@@ -356,6 +356,12 @@ export const invalidDividerHashtag: TelegramFinalInputRichBlock = {
   hashtag: "#bots",
 }
 
+export const invalidDividerLocation: TelegramFinalInputRichBlock = {
+  type: "divider",
+  // @ts-expect-error location is reserved for the map block arm
+  location: { latitude: 1, longitude: 2 },
+}
+
 // @ts-expect-error thinking is draft-only
 export const invalidFinalThinking: TelegramFinalInputRichBlock =
   validDraftThinking
