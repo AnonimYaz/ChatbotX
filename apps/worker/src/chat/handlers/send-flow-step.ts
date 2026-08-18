@@ -360,6 +360,7 @@ export async function sendFlowStep({
   richResponse,
   quickReplies,
   sendFrom,
+  telegramMetadataEnvelope,
   commentAnchor,
   appointmentId,
 }: ChatJobSendFlowStep["data"]) {
@@ -729,6 +730,7 @@ export async function sendFlowStep({
           metadata,
           richResponse,
           quickReplies: canonicalQuickReplies,
+          telegramMetadataEnvelope,
           messageId: message?.id,
           messageCreatedAt: message?.createdAt,
           sendFrom,

@@ -472,6 +472,7 @@ const sendFlowStepInternal = async (
       ? preflightFlowTelegramMetadata({
           quickReplies: props.data.quickReplies,
           step,
+          telegramMetadataEnvelope: props.data.telegramMetadataEnvelope,
         })
       : null
     let operations: TelegramSendOperation[]

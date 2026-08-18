@@ -16,12 +16,39 @@ type Carrier = object
 const MAX_OUTBOUND_METADATA_CARRIERS = 2048
 const MAX_MANUAL_METADATA_ENVELOPE_BYTES = 64 * 1024
 
-const manualTelegramMetadataEnvelopeSchema = z.strictObject({
+const manualTelegramMetadataEnvelopeCarrierSchema = z.strictObject({
   root: telegramMessageOptionsSchema,
   buttons: z
     .array(telegramButtonAppearanceSchema)
     .max(MAX_OUTBOUND_METADATA_CARRIERS),
-  cards: z.array(z.never()).length(0),
+})
+
+const manualTelegramMetadataEnvelopeSchema =
+  manualTelegramMetadataEnvelopeCarrierSchema.extend({
+    cards: z.array(z.never()).length(0),
+  })
+
+const flowTelegramMessageCarrierSchema = z.strictObject({
+  id: z.string(),
+  telegram: telegramMessageOptionsSchema.optional(),
+})
+const flowTelegramButtonCarrierSchema = z.strictObject({
+  id: z.string(),
+  telegram: telegramButtonAppearanceSchema.optional(),
+})
+const flowTelegramCardCarrierSchema = flowTelegramMessageCarrierSchema.extend({
+  buttons: z
+    .array(flowTelegramButtonCarrierSchema)
+    .max(MAX_OUTBOUND_METADATA_CARRIERS),
+})
+const flowTelegramMetadataEnvelopeSchema = z.strictObject({
+  root: flowTelegramMessageCarrierSchema,
+  buttons: z
+    .array(flowTelegramButtonCarrierSchema)
+    .max(MAX_OUTBOUND_METADATA_CARRIERS),
+  cards: z
+    .array(flowTelegramCardCarrierSchema)
+    .max(MAX_OUTBOUND_METADATA_CARRIERS),
 })
 
 const manualTelegramMetadataEnvelopeProvenance = Symbol(
@@ -30,6 +57,12 @@ const manualTelegramMetadataEnvelopeProvenance = Symbol(
 
 type CanonicalManualTelegramMetadataEnvelope = z.infer<
   typeof manualTelegramMetadataEnvelopeSchema
+> & {
+  [manualTelegramMetadataEnvelopeProvenance]: true
+}
+
+type CanonicalFlowTelegramMetadataEnvelope = z.infer<
+  typeof flowTelegramMetadataEnvelopeSchema
 > & {
   [manualTelegramMetadataEnvelopeProvenance]: true
 }
@@ -45,10 +78,8 @@ export type TelegramOutboundMetadataPlan = Readonly<{
 
 type MutablePlan = {
   appearanceValues: WeakMap<Carrier, TelegramButtonAppearance>
-  carriers: number
   optionValues: WeakMap<Carrier, TelegramOutgoingOptions>
   output: TelegramOutboundMetadataPlan
-  valid: boolean
 }
 
 const createReadonlyIdentityLookup = <Value>(
@@ -61,13 +92,11 @@ const createPlan = (): MutablePlan => {
   const optionValues = new WeakMap<Carrier, TelegramOutgoingOptions>()
   return {
     appearanceValues,
-    carriers: 0,
     optionValues,
     output: Object.freeze({
       appearances: createReadonlyIdentityLookup(appearanceValues),
       options: createReadonlyIdentityLookup(optionValues),
     }),
-    valid: true,
   }
 }
 
@@ -89,9 +118,10 @@ const freezeCanonicalTree = <Value>(
   return Object.freeze(value)
 }
 
-const parseManualTelegramMetadataEnvelope = (
+const parseTelegramMetadataEnvelope = <T>(
   envelope: unknown,
-): CanonicalManualTelegramMetadataEnvelope | undefined => {
+  schema: z.ZodType<T>,
+): (T & { [manualTelegramMetadataEnvelopeProvenance]: true }) | undefined => {
   if (
     typeof envelope !== "string" ||
     new TextEncoder().encode(envelope).byteLength >
@@ -100,9 +130,7 @@ const parseManualTelegramMetadataEnvelope = (
     return
   }
 
-  const parsedEnvelope = manualTelegramMetadataEnvelopeSchema.safeParse(
-    JSON.parse(envelope),
-  )
+  const parsedEnvelope = schema.safeParse(JSON.parse(envelope))
   if (!parsedEnvelope.success) {
     return
   }
@@ -113,12 +141,26 @@ const parseManualTelegramMetadataEnvelope = (
     { value: true },
   )
   return freezeCanonicalTree(
-    parsedEnvelope.data as CanonicalManualTelegramMetadataEnvelope,
+    parsedEnvelope.data as T & {
+      [manualTelegramMetadataEnvelopeProvenance]: true
+    },
   )
 }
 
+const parseManualTelegramMetadataEnvelope = (
+  envelope: unknown,
+): CanonicalManualTelegramMetadataEnvelope | undefined =>
+  parseTelegramMetadataEnvelope(envelope, manualTelegramMetadataEnvelopeSchema)
+
+const parseFlowTelegramMetadataEnvelope = (
+  envelope: unknown,
+): CanonicalFlowTelegramMetadataEnvelope | undefined =>
+  parseTelegramMetadataEnvelope(envelope, flowTelegramMetadataEnvelopeSchema)
+
 const hasManualTelegramMetadataEnvelopeProvenance = (
-  envelope: CanonicalManualTelegramMetadataEnvelope,
+  envelope:
+    | CanonicalFlowTelegramMetadataEnvelope
+    | CanonicalManualTelegramMetadataEnvelope,
 ) =>
   Object.getOwnPropertyDescriptor(
     envelope,
@@ -140,45 +182,6 @@ const readOwnDataProperty = (
     return
   }
   return { present: true, value: descriptor.value }
-}
-
-const visitCarrier = (plan: MutablePlan): boolean => {
-  plan.carriers += 1
-  if (plan.carriers > MAX_OUTBOUND_METADATA_CARRIERS) {
-    plan.valid = false
-  }
-  return plan.valid
-}
-
-const preflightOptions = (
-  plan: MutablePlan,
-  carrier: unknown,
-  text?: string,
-): void => {
-  if (!(plan.valid && visitCarrier(plan))) {
-    return
-  }
-  if (carrier === undefined || carrier === null) {
-    return
-  }
-  const result = inspectTelegramOptions(carrier, text)
-  if (result.state === "invalid") {
-    plan.valid = false
-  } else if (result.state === "valid") {
-    plan.optionValues.set(carrier as Carrier, result.value)
-  }
-}
-
-const preflightButton = (plan: MutablePlan, button: unknown): void => {
-  if (!(plan.valid && visitCarrier(plan))) {
-    return
-  }
-  const result = inspectTelegramButtonAppearance(button)
-  if (result.state === "invalid") {
-    plan.valid = false
-  } else if (result.state === "valid") {
-    plan.appearanceValues.set(button as Carrier, result.value)
-  }
 }
 
 const visitArray = (
@@ -206,23 +209,6 @@ const ownString = (carrier: unknown, key: string): string | undefined => {
   return property?.present && typeof property.value === "string"
     ? property.value
     : undefined
-}
-
-const preflightButtonsProperty = (
-  plan: MutablePlan,
-  carrier: unknown,
-): void => {
-  const property = readOwnDataProperty(carrier, "buttons")
-  if (!property) {
-    plan.valid = false
-    return
-  }
-  if (!property.present || property.value === undefined) {
-    return
-  }
-  if (!visitArray(property.value, (button) => preflightButton(plan, button))) {
-    plan.valid = false
-  }
 }
 
 export const preflightManualTelegramMetadata = (input: {
@@ -294,45 +280,168 @@ export const preflightManualTelegramMetadata = (input: {
 export const preflightFlowTelegramMetadata = (input: {
   quickReplies?: readonly unknown[]
   step: unknown
+  telegramMetadataEnvelope?: string
 }): TelegramOutboundMetadataPlan | null => {
-  const plan = createPlan()
   try {
+    const parsedEnvelope = parseFlowTelegramMetadataEnvelope(
+      input.telegramMetadataEnvelope,
+    )
+    if (
+      !(
+        parsedEnvelope &&
+        hasManualTelegramMetadataEnvelopeProvenance(parsedEnvelope)
+      )
+    ) {
+      return null
+    }
+
     const step = input.step
     if (typeof step !== "object" || step === null || isProxy(step)) {
       return null
     }
-    const text = ownString(step, "text") ?? ownString(step, "message")
-    preflightOptions(plan, step, text)
-    preflightButtonsProperty(plan, step)
-    if (
-      input.quickReplies !== undefined &&
-      !visitArray(input.quickReplies, (button) => preflightButton(plan, button))
-    ) {
-      plan.valid = false
+    if (ownString(step, "id") !== parsedEnvelope.root.id) {
+      return null
     }
 
-    const cards = readOwnDataProperty(step, "cards")
-    if (!cards) {
-      plan.valid = false
-    } else if (
-      cards.present &&
-      cards.value !== undefined &&
-      !visitArray(cards.value, (card) => {
-        if (typeof card !== "object" || card === null || isProxy(card)) {
-          plan.valid = false
-          return
+    const stepButtons: object[] = []
+    const stepButtonsProperty = readOwnDataProperty(step, "buttons")
+    if (!stepButtonsProperty) {
+      return null
+    }
+    if (
+      stepButtonsProperty.present &&
+      stepButtonsProperty.value !== undefined &&
+      !visitArray(stepButtonsProperty.value, (button) => {
+        if (typeof button === "object" && button !== null) {
+          stepButtons.push(button)
         }
-        const cardText = [ownString(card, "title"), ownString(card, "subtitle")]
-          .filter((value): value is string => Boolean(value))
-          .join("\n")
-        preflightOptions(plan, card, cardText)
-        preflightButtonsProperty(plan, card)
       })
     ) {
-      plan.valid = false
+      return null
     }
+
+    const quickReplies: object[] = []
+    if (
+      input.quickReplies !== undefined &&
+      !visitArray(input.quickReplies, (button) => {
+        if (typeof button === "object" && button !== null) {
+          quickReplies.push(button)
+        }
+      })
+    ) {
+      return null
+    }
+    const rootButtons = [...stepButtons, ...quickReplies]
+    if (
+      rootButtons.length !== parsedEnvelope.buttons.length ||
+      rootButtons.length !== stepButtons.length + quickReplies.length
+    ) {
+      return null
+    }
+
+    const text = ownString(step, "text") ?? ownString(step, "message")
+    const rootOptions = inspectTelegramOptions(parsedEnvelope.root, text)
+    if (rootOptions.state === "invalid") {
+      return null
+    }
+
+    const cards: object[] = []
+    const cardsProperty = readOwnDataProperty(step, "cards")
+    if (!cardsProperty) {
+      return null
+    }
+    if (
+      cardsProperty.present &&
+      cardsProperty.value !== undefined &&
+      !visitArray(cardsProperty.value, (card) => {
+        if (typeof card === "object" && card !== null && !isProxy(card)) {
+          cards.push(card)
+        }
+      })
+    ) {
+      return null
+    }
+    if (cards.length !== parsedEnvelope.cards.length) {
+      return null
+    }
+
+    const plan = createPlan()
+    if (rootOptions.state === "valid") {
+      plan.optionValues.set(step, freezeCanonicalTree(rootOptions.value))
+    }
+
+    for (const [index, button] of rootButtons.entries()) {
+      const envelopeButton = parsedEnvelope.buttons[index]
+      if (!envelopeButton || ownString(button, "id") !== envelopeButton.id) {
+        return null
+      }
+      const appearance = inspectTelegramButtonAppearance(envelopeButton)
+      if (appearance.state === "invalid") {
+        return null
+      }
+      if (appearance.state === "valid") {
+        plan.appearanceValues.set(button, freezeCanonicalTree(appearance.value))
+      }
+    }
+
+    for (const [cardIndex, card] of cards.entries()) {
+      const envelopeCard = parsedEnvelope.cards[cardIndex]
+      if (!envelopeCard) {
+        return null
+      }
+      if (ownString(card, "id") !== envelopeCard.id) {
+        return null
+      }
+      const cardText = [ownString(card, "title"), ownString(card, "subtitle")]
+        .filter((value): value is string => Boolean(value))
+        .join("\n")
+      const cardOptions = inspectTelegramOptions(envelopeCard, cardText)
+      if (cardOptions.state === "invalid") {
+        return null
+      }
+      if (cardOptions.state === "valid") {
+        plan.optionValues.set(card, freezeCanonicalTree(cardOptions.value))
+      }
+
+      const cardButtons: object[] = []
+      const cardButtonsProperty = readOwnDataProperty(card, "buttons")
+      if (!cardButtonsProperty) {
+        return null
+      }
+      if (
+        cardButtonsProperty.present &&
+        cardButtonsProperty.value !== undefined &&
+        !visitArray(cardButtonsProperty.value, (button) => {
+          if (typeof button === "object" && button !== null) {
+            cardButtons.push(button)
+          }
+        })
+      ) {
+        return null
+      }
+      if (cardButtons.length !== envelopeCard.buttons.length) {
+        return null
+      }
+      for (const [buttonIndex, button] of cardButtons.entries()) {
+        const envelopeButton = envelopeCard.buttons[buttonIndex]
+        if (!envelopeButton || ownString(button, "id") !== envelopeButton.id) {
+          return null
+        }
+        const appearance = inspectTelegramButtonAppearance(envelopeButton)
+        if (appearance.state === "invalid") {
+          return null
+        }
+        if (appearance.state === "valid") {
+          plan.appearanceValues.set(
+            button,
+            freezeCanonicalTree(appearance.value),
+          )
+        }
+      }
+    }
+
+    return plan.output
   } catch {
-    plan.valid = false
+    return null
   }
-  return plan.valid ? plan.output : null
 }

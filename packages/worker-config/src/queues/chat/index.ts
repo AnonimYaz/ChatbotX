@@ -93,6 +93,7 @@ export type ChatJobSendFlowStep = {
     }
     quickReplies?: ButtonStepProps[]
     sendFrom?: "inbox"
+    telegramMetadataEnvelope?: string
     /** See {@link CommentAnchor}. */
     commentAnchor?: CommentAnchor
   }

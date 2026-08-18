@@ -133,6 +133,7 @@ export async function sendFlowMessage(
     sendFrom,
     commentAnchor,
     appointmentId,
+    telegramMetadataEnvelope: props.telegramMetadataEnvelope,
   })
 }
 

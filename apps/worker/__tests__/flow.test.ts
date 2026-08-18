@@ -15,6 +15,7 @@ const integrationQueueAdd = vi.fn(async () => undefined)
 const chatQueueAdd = vi.fn(async () => undefined)
 const detectConversationAndContactInbox = vi.fn()
 const detectFlowVersion = vi.fn()
+const getFlowStepTelegramMetadataEnvelope = vi.fn()
 
 vi.mock("@chatbotx.io/worker-config", async (importOriginal) => {
   const actual =
@@ -43,6 +44,7 @@ vi.mock("@chatbotx.io/database/client", () => ({
 const findRichResponseByButton = vi.fn(async () => null)
 vi.mock("@chatbotx.io/database/repositories", () => ({
   createMessageRepository: async () => ({ findRichResponseByButton }),
+  getFlowStepTelegramMetadataEnvelope,
 }))
 vi.mock("@chatbotx.io/automated-response", () => ({
   automatedResponseService: { enqueue: vi.fn(async () => undefined) },
@@ -591,6 +593,40 @@ describe("MESSAGE_PRODUCING_STEP_TYPES", () => {
     expect(new Set(MESSAGE_PRODUCING_STEP_TYPES)).toEqual(
       actualMessageProducingTypes,
     )
+  })
+})
+
+describe("flow Telegram metadata provenance", () => {
+  beforeEach(() => {
+    chatQueueAdd.mockClear()
+    getFlowStepTelegramMetadataEnvelope.mockReset()
+  })
+
+  test("threads only the repository envelope for the current send operation", async () => {
+    const step = {
+      ...makeStep("sendText", []),
+      text: "Hello",
+      buttons: [],
+      telegram: { protectContent: true },
+    }
+    const flowVersion = makeFlowVersion()
+    const envelope =
+      '{"root":{"id":"step-1","telegram":{"protectContent":true}},"buttons":[],"cards":[]}'
+    getFlowStepTelegramMetadataEnvelope.mockReturnValue(envelope)
+
+    await executeMultipleSteps({
+      ...makeBaseProps(flowVersion),
+      steps: [step],
+    })
+
+    expect(getFlowStepTelegramMetadataEnvelope).toHaveBeenCalledWith(
+      flowVersion,
+      step,
+    )
+    expect(chatQueueAdd).toHaveBeenCalledWith("sendFlowMessage", {
+      type: "sendFlowMessage",
+      data: expect.objectContaining({ telegramMetadataEnvelope: envelope }),
+    })
   })
 })
 

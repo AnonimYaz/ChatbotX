@@ -1,4 +1,5 @@
-import { db, findOrFail } from "@chatbotx.io/database/client"
+import { findOrFail } from "@chatbotx.io/database/client"
+import { loadFlowVersionForExecution } from "@chatbotx.io/database/repositories"
 import {
   contactInboxModel,
   conversationModel,
@@ -54,31 +55,8 @@ export async function detectFlowVersion(props: {
   flowVersion: FlowVersionModel
   useLatestFlowVersion: boolean
 }> {
-  let flowVersion: FlowVersionModel | null | undefined = null
-  if (props.flowVersionId) {
-    flowVersion = await db.query.flowVersionModel.findFirst({
-      where: {
-        id: props.flowVersionId,
-        workspaceId: props.workspaceId,
-      },
-    })
-  } else if (props.flowId) {
-    const flow = await db.query.flowModel.findFirst({
-      where: {
-        id: props.flowId,
-        workspaceId: props.workspaceId,
-        active: true,
-      },
-    })
-    if (flow?.currentVersionId) {
-      flowVersion = await db.query.flowVersionModel.findFirst({
-        where: {
-          id: flow.currentVersionId,
-          workspaceId: props.workspaceId,
-        },
-      })
-    }
-  }
+  const { flowVersion, useLatestFlowVersion } =
+    await loadFlowVersionForExecution(props)
 
   if (!flowVersion) {
     throw new SdkException("FlowVersion not found")
@@ -86,6 +64,6 @@ export async function detectFlowVersion(props: {
 
   return {
     flowVersion,
-    useLatestFlowVersion: !props.flowVersionId,
+    useLatestFlowVersion,
   }
 }

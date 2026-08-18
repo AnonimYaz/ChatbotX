@@ -1,6 +1,9 @@
 import { automatedResponseService } from "@chatbotx.io/automated-response"
 import { and, db, eq } from "@chatbotx.io/database/client"
-import { createMessageRepository } from "@chatbotx.io/database/repositories"
+import {
+  createMessageRepository,
+  getFlowStepTelegramMetadataEnvelope,
+} from "@chatbotx.io/database/repositories"
 import { contactsOnBroadcastsModel } from "@chatbotx.io/database/schema"
 import type {
   ContactInboxModel,
@@ -494,6 +497,10 @@ async function* executeMultipleStepsGenerator(
   let anchorAvailable = commentAnchor
 
   for (const step of steps) {
+    const telegramMetadataEnvelope = getFlowStepTelegramMetadataEnvelope(
+      props.flowVersion,
+      step,
+    )
     // `nodeId` is overloaded: startAnotherNode/startExternalNode store their own jump
     // target in it, while every other step uses it only to tag the message with the node
     // that produced it (flow analytics). Keep the step's own target when present; otherwise
@@ -516,6 +523,7 @@ async function* executeMultipleStepsGenerator(
       ...rest,
       commentAnchor: stepAnchor,
       step: stepWithNodeId,
+      telegramMetadataEnvelope,
     })
 
     // void handlers are treated as implicit success (fire-and-forget, no routing)

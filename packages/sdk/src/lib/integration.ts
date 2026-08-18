@@ -70,6 +70,7 @@ export type ChannelSendFlowStepProps<IAuth extends AuthValue> = {
     metadata?: MetadataPayload
     richResponse?: RichResponseContentAttributes
     sendFrom?: "inbox"
+    telegramMetadataEnvelope?: string
     /** See {@link CommentAnchor}. Channels other than Messenger ignore it. */
     commentAnchor?: CommentAnchor
   }
@@ -118,6 +119,7 @@ export type MessageHandlers<
         metadata?: MetadataPayload
         richResponse?: RichResponseContentAttributes
         sendFrom?: "inbox"
+        telegramMetadataEnvelope?: string
         /** See {@link ChannelSendFlowStepProps}. */
         commentAnchor?: CommentAnchor
       }

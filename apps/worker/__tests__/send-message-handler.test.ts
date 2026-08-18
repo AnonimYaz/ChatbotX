@@ -162,6 +162,33 @@ describe("chat send-message handlers", () => {
     })
   })
 
+  test("passes the bounded metadata envelope through the flow SDK context", async () => {
+    const telegramMetadataEnvelope =
+      '{"root":{"protectContent":true},"buttons":[],"cards":[]}'
+
+    await sendFlowStepToChannel({
+      conversation: conversation as never,
+      contactInbox: contactInbox as never,
+      flowId: "flow-1",
+      flowVersionId: "flow-version-1",
+      step: {
+        id: "step-1",
+        stepType: "sendText",
+        text: "hello",
+        buttons: [],
+      } as never,
+      telegramMetadataEnvelope,
+    })
+
+    expect(mockRunChannelHandler).toHaveBeenCalledWith(
+      "message",
+      "sendFlowStep",
+      expect.objectContaining({
+        data: expect.objectContaining({ telegramMetadataEnvelope }),
+      }),
+    )
+  })
+
   test("persists provider message id as sourceId for a bot outgoing message", async () => {
     // Regression: bot/agent outgoing messages were saved with sourceId=null, so
     // the channel's echo webhook (createOrUpdate → findBySourceId) could not

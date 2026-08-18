@@ -510,6 +510,7 @@ export async function sendFlowStepToChannel({
   messageId,
   messageCreatedAt,
   sendFrom,
+  telegramMetadataEnvelope,
   commentAnchor,
 }: {
   conversation: ConversationModel
@@ -523,6 +524,7 @@ export async function sendFlowStepToChannel({
   messageId?: string
   messageCreatedAt?: Date
   sendFrom?: "inbox"
+  telegramMetadataEnvelope?: string
   commentAnchor?: CommentAnchor
 }): Promise<{ messageIds: string[] }> {
   const { integration, ctx } = await resolveIntegrationContextFromContactInbox({
@@ -568,6 +570,7 @@ export async function sendFlowStepToChannel({
         metadata,
         richResponse,
         sendFrom,
+        telegramMetadataEnvelope,
         commentAnchor,
       },
     },

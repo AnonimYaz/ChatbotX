@@ -41,8 +41,30 @@ const sendStep = (
   step: Record<string, unknown>,
   quickReplies?: readonly Record<string, unknown>[],
   contactOverride: Record<string, unknown> = contact,
-) =>
-  messageHandlers.sendFlowStep({
+) => {
+  const toTelegramCarrier = (value: Record<string, unknown>) => ({
+    id: value.id,
+    ...(value.telegram === undefined ? {} : { telegram: value.telegram }),
+  })
+  const stepButtons = Array.isArray(step.buttons)
+    ? (step.buttons as Record<string, unknown>[])
+    : []
+  const cards = Array.isArray(step.cards)
+    ? (step.cards as Record<string, unknown>[])
+    : []
+  const telegramMetadataEnvelope = JSON.stringify({
+    root: toTelegramCarrier(step),
+    buttons: [...stepButtons, ...(quickReplies ?? [])].map(toTelegramCarrier),
+    cards: cards.map((card) => ({
+      ...toTelegramCarrier(card),
+      buttons: (Array.isArray(card.buttons)
+        ? (card.buttons as Record<string, unknown>[])
+        : []
+      ).map(toTelegramCarrier),
+    })),
+  })
+
+  return messageHandlers.sendFlowStep({
     ctx: { auth },
     data: {
       contact: contactOverride,
@@ -50,8 +72,10 @@ const sendStep = (
       flowVersionId: "flow-version-1",
       step,
       quickReplies,
+      telegramMetadataEnvelope,
     },
   } as never)
+}
 
 const noButtons = [] as never[]
 
@@ -461,6 +485,29 @@ describe("Telegram rich flow steps", () => {
           [{ callback_data: "flow-1::legacy", text: "Legacy" }],
         ],
       },
+    })
+  })
+
+  test("the canonical seam ignores direct metadata without a repository envelope", async () => {
+    await messageHandlers.sendFlowStep({
+      ctx: { auth },
+      data: {
+        contact,
+        flowId: "flow-1",
+        flowVersionId: "flow-version-1",
+        step: {
+          id: "unprovenanced",
+          stepType: "sendText",
+          text: "Legacy only",
+          buttons: [],
+          telegram: { html: "<b>Must not render</b>", protectContent: true },
+        },
+      },
+    } as never)
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Legacy only",
     })
   })
 

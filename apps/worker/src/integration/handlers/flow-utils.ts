@@ -40,6 +40,7 @@ export type ExecuteMultipleStepsProps = {
   metadata?: MetadataPayload
   quickReplies?: ButtonStepProps[]
   sendFrom?: "inbox"
+  telegramMetadataEnvelope?: string
   nodeVisits?: NodeVisits
   triggerMessageId?: string
   triggerMessageCreatedAt?: Date
