@@ -831,28 +831,83 @@ const rawTelegramUserFields: Record<
   supports_join_request_queries: { kind: "boolean", optional: true },
 }
 
+type TelegramRichTextWorkState = {
+  containerCount: number
+  propertyCount: number
+  textCodePoints: number
+}
+
+const partitionTelegramOwnKeys = (value: object) => {
+  const stringKeys: string[] = []
+  const symbolKeys: symbol[] = []
+
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key === "string") {
+      stringKeys.push(key)
+    } else {
+      symbolKeys.push(key)
+    }
+  }
+
+  return { stringKeys, symbolKeys }
+}
+
+const chargeTelegramRichTextString = (
+  value: string,
+  work: TelegramRichTextWorkState,
+): boolean => {
+  work.textCodePoints = addUnicodeCodePointsUpToLimit(
+    value,
+    work.textCodePoints,
+    TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS,
+  )
+  return work.textCodePoints <= TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS
+}
+
 const canonicalizeRawTelegramUser = (
   value: unknown,
+  work: TelegramRichTextWorkState,
 ): TelegramRawUser | undefined => {
   if (
     value === null ||
     typeof value !== "object" ||
     Array.isArray(value) ||
-    Object.getPrototypeOf(value) !== Object.prototype ||
-    Object.getOwnPropertySymbols(value).length > 0
+    Object.getPrototypeOf(value) !== Object.prototype
   ) {
     return
   }
 
-  const propertyNames = Object.getOwnPropertyNames(value)
-  const allowedNames = new Set(Object.keys(rawTelegramUserFields))
-  if (propertyNames.some((name) => !allowedNames.has(name))) {
+  work.containerCount += 1
+  if (work.containerCount > TELEGRAM_JSON_MAX_NODES) {
     return
+  }
+
+  const { stringKeys, symbolKeys } = partitionTelegramOwnKeys(value)
+  work.propertyCount += stringKeys.length + symbolKeys.length
+  if (
+    work.propertyCount > TELEGRAM_JSON_MAX_PROPERTIES ||
+    symbolKeys.length > 0
+  ) {
+    return
+  }
+
+  const allowedNames = new Set(Object.keys(rawTelegramUserFields))
+  if (stringKeys.some((name) => !allowedNames.has(name))) {
+    return
+  }
+
+  const descriptors = new Map<string, PropertyDescriptor>()
+  for (const name of stringKeys) {
+    const descriptor = Object.getOwnPropertyDescriptor(value, name)
+    if (!descriptor) {
+      return
+    }
+    descriptors.set(name, descriptor)
   }
 
   const canonical: Record<string, unknown> = {}
   for (const [name, field] of Object.entries(rawTelegramUserFields)) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, name)
+    const descriptor = descriptors.get(name)
     if (!descriptor) {
       if (field.optional) {
         continue
@@ -877,6 +932,12 @@ const canonicalizeRawTelegramUser = (
     if (!valid) {
       return
     }
+    if (
+      field.kind === "string" &&
+      !chargeTelegramRichTextString(fieldValue as string, work)
+    ) {
+      return
+    }
     canonical[name] = fieldValue
   }
 
@@ -886,6 +947,7 @@ const canonicalizeRawTelegramUser = (
 const canonicalizeTelegramRichTextScalar = (
   kind: Exclude<TelegramRichTextFieldKind, "richText">,
   value: unknown,
+  work: TelegramRichTextWorkState,
 ): unknown | undefined => {
   if (kind === "string") {
     return typeof value === "string" ? value : undefined
@@ -900,16 +962,18 @@ const canonicalizeTelegramRichTextScalar = (
       ? value
       : undefined
   }
-  return canonicalizeRawTelegramUser(value)
+  return canonicalizeRawTelegramUser(value, work)
 }
 
 const canonicalizeTelegramRichText = (
   root: unknown,
 ): TelegramRichTextCanonicalizationResult => {
-  let containerCount = 0
   let canonicalRoot: TelegramRichText | undefined
-  let propertyCount = 0
-  let textCodePoints = 0
+  const work: TelegramRichTextWorkState = {
+    containerCount: 0,
+    propertyCount: 0,
+    textCodePoints: 0,
+  }
   const entries: TelegramRichTextCanonicalizationEntry[] = [
     { depth: 0, path: [], value: root },
   ]
@@ -940,12 +1004,7 @@ const canonicalizeTelegramRichText = (
       }
 
       if (typeof entry.value === "string") {
-        textCodePoints = addUnicodeCodePointsUpToLimit(
-          entry.value,
-          textCodePoints,
-          TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS,
-        )
-        if (textCodePoints > TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS) {
+        if (!chargeTelegramRichTextString(entry.value, work)) {
           return {
             violation: {
               message: `RichText supports at most ${TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS} cumulative Unicode code points`,
@@ -973,8 +1032,8 @@ const canonicalizeTelegramRichText = (
         }
       }
 
-      containerCount += 1
-      if (containerCount > TELEGRAM_JSON_MAX_NODES) {
+      work.containerCount += 1
+      if (work.containerCount > TELEGRAM_JSON_MAX_NODES) {
         return {
           violation: {
             message: `RichText supports at most ${TELEGRAM_JSON_MAX_NODES} array or wrapper nodes`,
@@ -1014,18 +1073,33 @@ const canonicalizeTelegramRichText = (
           }
         }
 
-        const propertyNames = Object.getOwnPropertyNames(entry.value)
-        if (
-          propertyNames.length !== length + 1 ||
-          Object.getOwnPropertySymbols(entry.value).length > 0
-        ) {
+        const { stringKeys, symbolKeys } = partitionTelegramOwnKeys(entry.value)
+        let hasLength = false
+        let hasInvalidKey = symbolKeys.length > 0
+        for (const key of stringKeys) {
+          if (key === "length") {
+            hasLength = true
+            continue
+          }
+          const index = Number(key)
+          if (
+            !Number.isSafeInteger(index) ||
+            index < 0 ||
+            index >= length ||
+            String(index) !== key
+          ) {
+            hasInvalidKey = true
+            break
+          }
+        }
+        if (hasInvalidKey || !hasLength || stringKeys.length !== length + 1) {
           return {
             violation: { message: richTextStructureMessage, path: entry.path },
           }
         }
 
-        propertyCount += length
-        if (propertyCount > TELEGRAM_JSON_MAX_PROPERTIES) {
+        work.propertyCount += length
+        if (work.propertyCount > TELEGRAM_JSON_MAX_PROPERTIES) {
           return {
             violation: {
               message: `RichText supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} shared properties and array items`,
@@ -1069,9 +1143,10 @@ const canonicalizeTelegramRichText = (
         }
       }
 
-      const propertyNames = Object.getOwnPropertyNames(entry.value)
-      propertyCount += propertyNames.length
-      if (propertyCount > TELEGRAM_JSON_MAX_PROPERTIES) {
+      const { stringKeys: propertyNames, symbolKeys } =
+        partitionTelegramOwnKeys(entry.value)
+      work.propertyCount += propertyNames.length + symbolKeys.length
+      if (work.propertyCount > TELEGRAM_JSON_MAX_PROPERTIES) {
         return {
           violation: {
             message: `RichText supports at most ${TELEGRAM_JSON_MAX_PROPERTIES} shared properties and array items`,
@@ -1080,12 +1155,16 @@ const canonicalizeTelegramRichText = (
         }
       }
 
-      const typeDescriptor = Object.getOwnPropertyDescriptor(
-        entry.value,
-        "type",
-      )
+      const descriptors = new Map<string, PropertyDescriptor | undefined>()
+      for (const name of propertyNames) {
+        descriptors.set(
+          name,
+          Object.getOwnPropertyDescriptor(entry.value, name),
+        )
+      }
+      const typeDescriptor = descriptors.get("type")
       if (
-        Object.getOwnPropertySymbols(entry.value).length > 0 ||
+        symbolKeys.length > 0 ||
         !(typeDescriptor?.enumerable && "value" in typeDescriptor) ||
         typeof typeDescriptor.value !== "string" ||
         !Object.hasOwn(telegramRichTextDescriptors, typeDescriptor.value)
@@ -1107,7 +1186,7 @@ const canonicalizeTelegramRichText = (
       const canonicalObject: Record<string, unknown> = { type }
       const recursiveFields: { name: string; value: unknown }[] = []
       for (const [name, kind] of fields) {
-        const descriptor = Object.getOwnPropertyDescriptor(entry.value, name)
+        const descriptor = descriptors.get(name)
         if (!(descriptor?.enumerable && "value" in descriptor)) {
           return {
             violation: {
@@ -1125,6 +1204,7 @@ const canonicalizeTelegramRichText = (
         const canonical = canonicalizeTelegramRichTextScalar(
           kind,
           descriptor.value,
+          work,
         )
         if (canonical === undefined) {
           return {
@@ -1138,20 +1218,14 @@ const canonicalizeTelegramRichText = (
 
         if (
           typeof canonical === "string" &&
-          (name === "alternative_text" || name === "expression")
+          (name === "alternative_text" || name === "expression") &&
+          !chargeTelegramRichTextString(canonical, work)
         ) {
-          textCodePoints = addUnicodeCodePointsUpToLimit(
-            canonical,
-            textCodePoints,
-            TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS,
-          )
-          if (textCodePoints > TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS) {
-            return {
-              violation: {
-                message: `RichText supports at most ${TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS} cumulative Unicode code points`,
-                path: [...entry.path, name],
-              },
-            }
+          return {
+            violation: {
+              message: `RichText supports at most ${TELEGRAM_RICH_MESSAGE_MAX_TEXT_CODE_POINTS} cumulative Unicode code points`,
+              path: [...entry.path, name],
+            },
           }
         }
       }

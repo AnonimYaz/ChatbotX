@@ -525,8 +525,10 @@ describe("Telegram RichText formatting primitives", () => {
     }
   })
 
-  it("canonicalizes hostile wrapper proxies from captured descriptors", () => {
+  it("canonicalizes wrapper proxies from one coherent key and descriptor snapshot", () => {
     let ordinaryReads = 0
+    let ownKeysCalls = 0
+    const descriptorReads = new Map<PropertyKey, number>()
     let poisoned = false
     const source = new Proxy(
       { type: "source", text: "source" },
@@ -539,6 +541,15 @@ describe("Telegram RichText formatting primitives", () => {
           return Reflect.get(target, property, receiver)
         },
         getOwnPropertyDescriptor: (_target, property) => {
+          const reads = (descriptorReads.get(property) ?? 0) + 1
+          descriptorReads.set(property, reads)
+          if (reads > 1) {
+            return {
+              configurable: true,
+              enumerable: true,
+              get: () => "poisoned",
+            }
+          }
           if (property === "type") {
             return {
               configurable: true,
@@ -556,7 +567,10 @@ describe("Telegram RichText formatting primitives", () => {
             }
           }
         },
-        ownKeys: () => (poisoned ? ["poisoned"] : ["type", "text"]),
+        ownKeys: () => {
+          ownKeysCalls += 1
+          return ownKeysCalls === 1 ? ["type", "text"] : ["poisoned"]
+        },
       },
     )
 
@@ -576,10 +590,14 @@ describe("Telegram RichText formatting primitives", () => {
     expect(() => [parsed.type, parsed.text]).not.toThrow()
     expect(parsed).toEqual({ type: "bold", text: "captured" })
     expect(ordinaryReads).toBe(0)
+    expect(ownKeysCalls).toBe(1)
+    expect(Object.fromEntries(descriptorReads)).toEqual({ text: 1, type: 1 })
   })
 
-  it("canonicalizes hostile array proxies without ordinary reads", () => {
+  it("canonicalizes array proxies from one coherent key and descriptor snapshot", () => {
     let ordinaryReads = 0
+    let ownKeysCalls = 0
+    const descriptorReads = new Map<PropertyKey, number>()
     let poisoned = false
     const target = ["source"]
     const source = new Proxy(target, {
@@ -591,6 +609,15 @@ describe("Telegram RichText formatting primitives", () => {
         return property === "length" ? 1 : "ordinary read lied"
       },
       getOwnPropertyDescriptor: (_target, property) => {
+        const reads = (descriptorReads.get(property) ?? 0) + 1
+        descriptorReads.set(property, reads)
+        if (reads > 1) {
+          return {
+            configurable: true,
+            enumerable: true,
+            get: () => "poisoned",
+          }
+        }
         if (property === "length") {
           return Reflect.getOwnPropertyDescriptor(target, "length")
         }
@@ -603,7 +630,10 @@ describe("Telegram RichText formatting primitives", () => {
           }
         }
       },
-      ownKeys: () => (poisoned ? ["length"] : ["0", "length"]),
+      ownKeys: () => {
+        ownKeysCalls += 1
+        return ownKeysCalls === 1 ? ["0", "length"] : ["length"]
+      },
     })
 
     const result = telegramRichTextSchema.safeParse(source)
@@ -622,6 +652,135 @@ describe("Telegram RichText formatting primitives", () => {
     expect(() => parsed[0]).not.toThrow()
     expect(parsed).toEqual(["captured"])
     expect(ordinaryReads).toBe(0)
+    expect(ownKeysCalls).toBe(1)
+    expect(Object.fromEntries(descriptorReads)).toEqual({ 0: 1, length: 1 })
+  })
+
+  it("canonicalizes raw text_mention users from one coherent snapshot", () => {
+    let ownKeysCalls = 0
+    const descriptorReads = new Map<PropertyKey, number>()
+    const target = { id: 42, is_bot: false, first_name: "source" }
+    const user = new Proxy(target, {
+      getOwnPropertyDescriptor: (_target, property) => {
+        const reads = (descriptorReads.get(property) ?? 0) + 1
+        descriptorReads.set(property, reads)
+        if (reads > 1) {
+          return {
+            configurable: true,
+            enumerable: true,
+            get: () => "poisoned",
+          }
+        }
+        const descriptor = Reflect.getOwnPropertyDescriptor(target, property)
+        return descriptor && "value" in descriptor
+          ? {
+              ...descriptor,
+              value: property === "first_name" ? "Ada" : descriptor.value,
+            }
+          : descriptor
+      },
+      ownKeys: () => {
+        ownKeysCalls += 1
+        return ownKeysCalls === 1
+          ? ["id", "is_bot", "first_name"]
+          : ["id", "is_bot", "poisoned"]
+      },
+    })
+
+    const result = telegramRichTextSchema.safeParse({
+      type: "text_mention",
+      text: "Alice",
+      user,
+    })
+    const ownKeysCallsAfterParse = ownKeysCalls
+    const descriptorReadsAfterParse = Object.fromEntries(descriptorReads)
+
+    expect(result.success).toBe(true)
+    if (!result.success) {
+      throw new Error("Expected descriptor-backed raw user proxy to parse")
+    }
+    expect(result.data).toEqual({
+      type: "text_mention",
+      text: "Alice",
+      user: { id: 42, is_bot: false, first_name: "Ada" },
+    })
+    expect((result.data as { user: unknown }).user).not.toBe(user)
+    expect(ownKeysCallsAfterParse).toBe(1)
+    expect(descriptorReadsAfterParse).toEqual({
+      first_name: 1,
+      id: 1,
+      is_bot: 1,
+    })
+  })
+
+  it("fails closed on the first raw-user key and descriptor snapshot", () => {
+    let keyCalls = 0
+    const invalidKeys = new Proxy(
+      { id: 42, is_bot: false, first_name: "Ada", unexpected: true },
+      {
+        ownKeys: () => {
+          keyCalls += 1
+          return keyCalls === 1
+            ? ["id", "is_bot", "first_name", "unexpected"]
+            : ["id", "is_bot", "first_name"]
+        },
+      },
+    )
+    let firstNameDescriptorReads = 0
+    const invalidDescriptor = new Proxy(
+      { id: 42, is_bot: false, first_name: "Ada" },
+      {
+        getOwnPropertyDescriptor: (target, property) => {
+          if (property !== "first_name") {
+            return Reflect.getOwnPropertyDescriptor(target, property)
+          }
+          firstNameDescriptorReads += 1
+          return firstNameDescriptorReads === 1
+            ? { configurable: true, enumerable: true, get: () => "unsafe" }
+            : Reflect.getOwnPropertyDescriptor(target, property)
+        },
+      },
+    )
+    let optionalDescriptorReads = 0
+    const disappearingOptionalDescriptor = new Proxy(
+      { id: 42, is_bot: false, first_name: "Ada" },
+      {
+        ownKeys: () => ["id", "is_bot", "first_name", "username"],
+        getOwnPropertyDescriptor: (target, property) => {
+          if (property !== "username") {
+            return Reflect.getOwnPropertyDescriptor(target, property)
+          }
+          optionalDescriptorReads += 1
+          return optionalDescriptorReads === 1
+            ? undefined
+            : {
+                configurable: true,
+                enumerable: true,
+                value: "late",
+                writable: true,
+              }
+        },
+      },
+    )
+    const mention = (user: unknown) => ({
+      type: "text_mention",
+      text: "Alice",
+      user,
+    })
+
+    expect(telegramRichTextSchema.safeParse(mention(invalidKeys)).success).toBe(
+      false,
+    )
+    expect(keyCalls).toBe(1)
+    expect(
+      telegramRichTextSchema.safeParse(mention(invalidDescriptor)).success,
+    ).toBe(false)
+    expect(firstNameDescriptorReads).toBe(1)
+    expect(
+      telegramRichTextSchema.safeParse(mention(disappearingOptionalDescriptor))
+        .success,
+    ).toBe(false)
+    expect(optionalDescriptorReads).toBe(1)
   })
 
   it("returns a deep snapshot detached from mutable source RichText", () => {
@@ -813,6 +972,20 @@ describe("Telegram RichText formatting primitives", () => {
         expression: `${atLimit}x`,
       }).success,
     ).toBe(false)
+    expect(
+      telegramRichTextSchema.safeParse({
+        type: "text_mention",
+        text: "",
+        user: { id: 42, is_bot: false, first_name: atLimit },
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramRichTextSchema.safeParse({
+        type: "text_mention",
+        text: "",
+        user: { id: 42, is_bot: false, first_name: `${atLimit}x` },
+      }).success,
+    ).toBe(false)
   })
 
   it("accepts nesting depth 16 and rejects deeper adversarial values safely", () => {
@@ -837,6 +1010,27 @@ describe("Telegram RichText formatting primitives", () => {
 
     expect(() => telegramRichTextSchema.safeParse(overLimit)).not.toThrow()
     expect(telegramRichTextSchema.safeParse(overLimit).success).toBe(false)
+  })
+
+  it("charges raw users to the shared 100000-property work budget", () => {
+    const mentionCount = 14_285
+    const mentions = Array.from({ length: mentionCount }, () => ({
+      type: "text_mention",
+      text: "",
+      user: { id: 42, is_bot: false, first_name: "U" },
+    }))
+    Object.assign(mentions[0]?.user ?? {}, {
+      last_name: "L",
+      username: "u",
+      language_code: "e",
+      is_premium: false,
+      added_to_attachment_menu: false,
+    })
+
+    expect(telegramRichTextSchema.safeParse(mentions).success).toBe(true)
+
+    Object.assign(mentions[0]?.user ?? {}, { can_join_groups: false })
+    expect(telegramRichTextSchema.safeParse(mentions).success).toBe(false)
   })
 })
 
