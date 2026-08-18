@@ -15,6 +15,52 @@ export const redactTelegramBotTokens = (value: string): string =>
     .replace(TELEGRAM_BOT_URL_TOKEN, `$1${REDACTED_BOT_TOKEN}`)
     .replace(BARE_TELEGRAM_BOT_TOKEN, REDACTED_BOT_TOKEN)
 
+const sanitizeMetadataValue = (
+  value: unknown,
+  seen: WeakMap<object, unknown>,
+): unknown => {
+  if (typeof value === "string") {
+    return redactTelegramBotTokens(value)
+  }
+  if (value === null || typeof value !== "object") {
+    return value
+  }
+
+  const existing = seen.get(value)
+  if (existing !== undefined) {
+    return existing
+  }
+
+  if (Array.isArray(value)) {
+    const sanitized: unknown[] = []
+    seen.set(value, sanitized)
+    for (const item of value) {
+      sanitized.push(sanitizeMetadataValue(item, seen))
+    }
+    return sanitized
+  }
+
+  if (value instanceof Error) {
+    const sanitized = new Error(redactTelegramBotTokens(value.message))
+    seen.set(value, sanitized)
+    sanitized.name = redactTelegramBotTokens(value.name)
+    if (typeof value.stack === "string") {
+      sanitized.stack = redactTelegramBotTokens(value.stack)
+    }
+    return sanitized
+  }
+
+  const sanitized: Record<string, unknown> = {}
+  seen.set(value, sanitized)
+  for (const [key, item] of Object.entries(value)) {
+    sanitized[redactTelegramBotTokens(key)] = sanitizeMetadataValue(item, seen)
+  }
+  return sanitized
+}
+
+export const sanitizeTelegramStructuredMetadata = (value: unknown): unknown =>
+  sanitizeMetadataValue(value, new WeakMap())
+
 export const sanitizeTelegramEndpoint = (endpoint: unknown): string => {
   if (typeof endpoint !== "string") {
     return "unknown"

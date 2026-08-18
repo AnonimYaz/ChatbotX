@@ -13,10 +13,17 @@ vi.mock("../src/lib/logger", () => ({
 }))
 
 import { sendTelegramMessage } from "../src/apis/bot"
-import { rescue, TelegramAPIException } from "../src/exception"
+import {
+  parseOriginError,
+  rescue,
+  sanitizeTelegramOriginError,
+  TelegramAPIException,
+  TelegramWebhookException,
+} from "../src/exception"
 import { mapToChannelError } from "../src/lib/error-mapper"
 
 const SYNTHETIC_BOT_TOKEN = "123456789:TEST_ONLY_FAKE_SECRET"
+const BARE_SYNTHETIC_BOT_TOKEN = "bot123:secret"
 const API_DESCRIPTION = "Bad Request: chat not found"
 
 const captureRejection = async (
@@ -143,13 +150,16 @@ describe("Telegram HTTP error redaction", () => {
   })
 
   test("redacts bare tokens and fails closed for malformed request URLs", async () => {
+    const fileUrl = `https://api.telegram.org/file/${BARE_SYNTHETIC_BOT_TOKEN}/documents/report.pdf`
     const rawError = Object.assign(
-      new Error(`Transport failed for bot${SYNTHETIC_BOT_TOKEN}`),
+      new Error(
+        `Transport failed for ${BARE_SYNTHETIC_BOT_TOKEN} while downloading ${fileUrl}`,
+      ),
       {
-        cause: new Error(`Cause contains bot${SYNTHETIC_BOT_TOKEN}`),
+        cause: new Error(`Cause contains ${BARE_SYNTHETIC_BOT_TOKEN}`),
         request: {
           method: "post",
-          url: `not a url/bot${SYNTHETIC_BOT_TOKEN}/sendMessage`,
+          url: `not a url/${BARE_SYNTHETIC_BOT_TOKEN}/sendMessage`,
         },
       },
     )
@@ -176,12 +186,15 @@ describe("Telegram HTTP error redaction", () => {
       serialize(loggerError.mock.calls),
     ].join("\n")
 
-    expect(leakSurfaces).not.toContain(SYNTHETIC_BOT_TOKEN)
-    expect(error.message).toBe("Transport failed for bot[REDACTED]")
+    expect(leakSurfaces).not.toContain(BARE_SYNTHETIC_BOT_TOKEN)
+    expect(error.message).toBe(
+      "Transport failed for bot[REDACTED] while downloading https://api.telegram.org/file/bot[REDACTED]/documents/report.pdf",
+    )
     expect(origin).toMatchObject({
       httpStatus: 400,
       errorBody: {
-        description: "Transport failed for bot[REDACTED]",
+        description:
+          "Transport failed for bot[REDACTED] while downloading https://api.telegram.org/file/bot[REDACTED]/documents/report.pdf",
       },
       request: {
         method: "POST",
@@ -193,5 +206,135 @@ describe("Telegram HTTP error redaction", () => {
       endpoint: "sendMessage",
       httpStatusCode: 400,
     })
+  })
+
+  test("uses a numeric fallback for token-shaped malformed status metadata", async () => {
+    const rawError = {
+      httpStatus: BARE_SYNTHETIC_BOT_TOKEN,
+      errorBody: {
+        error_code: 429,
+        description: `Retry failed for ${BARE_SYNTHETIC_BOT_TOKEN}`,
+      },
+      request: {
+        method: "post",
+        endpoint: "sendMessage",
+      },
+      metadata: {
+        statusSource: BARE_SYNTHETIC_BOT_TOKEN,
+      },
+    }
+
+    const parsed = parseOriginError(rawError)
+    const safeOrigin = sanitizeTelegramOriginError(rawError)
+    const thrown = await captureRejection(
+      rescue("sendMessage", () => {
+        throw rawError
+      }),
+    )
+
+    expect(thrown).toBeInstanceOf(TelegramAPIException)
+    const error = thrown as TelegramAPIException
+    const leakSurfaces = [
+      json(parsed),
+      serialize(parsed),
+      json(safeOrigin),
+      serialize(safeOrigin),
+      error.message,
+      error.stack,
+      json(error),
+      serialize(error),
+      json(error.getOriginError()),
+      serialize(error.getOriginError()),
+      json(loggerError.mock.calls),
+      serialize(loggerError.mock.calls),
+    ].join("\n")
+
+    expect(leakSurfaces).not.toContain(BARE_SYNTHETIC_BOT_TOKEN)
+    expect(parsed).toEqual({
+      httpStatusCode: 400,
+      code: 429,
+      message: "Retry failed for bot[REDACTED]",
+    })
+    expect(safeOrigin).toMatchObject({
+      httpStatus: 400,
+      errorBody: {
+        error_code: 429,
+        description: "Retry failed for bot[REDACTED]",
+      },
+      request: {
+        method: "POST",
+        endpoint: "sendMessage",
+      },
+    })
+    expect(error).toMatchObject({
+      httpStatusCode: 400,
+      code: 429,
+      message: "Retry failed for bot[REDACTED]",
+    })
+    expect(loggerError).toHaveBeenCalledTimes(1)
+    expect(loggerError.mock.calls[0]?.[0]).toMatchObject({
+      endpoint: "sendMessage",
+      httpStatusCode: 400,
+      code: 429,
+    })
+  })
+
+  test("accepts only finite integer HTTP statuses from origin metadata", () => {
+    const invalidStatuses = [
+      99,
+      600,
+      200.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]
+
+    expect(
+      invalidStatuses.map(
+        (httpStatus) => parseOriginError({ httpStatus }).httpStatusCode,
+      ),
+    ).toEqual([400, 400, 400, 400, 400])
+    expect(parseOriginError({ httpStatus: 100 }).httpStatusCode).toBe(100)
+    expect(parseOriginError({ httpStatus: 599 }).httpStatusCode).toBe(599)
+  })
+
+  test("sanitizes unknown structured metadata before exception storage and logging", async () => {
+    const fileUrl = `https://api.telegram.org/file/${BARE_SYNTHETIC_BOT_TOKEN}/photos/avatar.jpg`
+    const malformedUrl = `not a url/${BARE_SYNTHETIC_BOT_TOKEN}/getFile`
+    const webhookError = new TelegramWebhookException("File webhook failed", {
+      token: BARE_SYNTHETIC_BOT_TOKEN,
+      urls: [fileUrl, malformedUrl],
+      nested: {
+        detail: `Credential ${BARE_SYNTHETIC_BOT_TOKEN}`,
+      },
+    })
+
+    const thrown = await captureRejection(
+      rescue("getFile", () => {
+        throw webhookError
+      }),
+    )
+    const leakSurfaces = [
+      json(webhookError),
+      serialize(webhookError),
+      json(webhookError.webhookData),
+      serialize(webhookError.webhookData),
+      json(thrown),
+      serialize(thrown),
+      json(loggerError.mock.calls),
+      serialize(loggerError.mock.calls),
+    ].join("\n")
+
+    expect(leakSurfaces).not.toContain(BARE_SYNTHETIC_BOT_TOKEN)
+    expect(webhookError.webhookData).toEqual({
+      token: "bot[REDACTED]",
+      urls: [
+        "https://api.telegram.org/file/bot[REDACTED]/photos/avatar.jpg",
+        "not a url/bot[REDACTED]/getFile",
+      ],
+      nested: {
+        detail: "Credential bot[REDACTED]",
+      },
+    })
+    expect(loggerError).toHaveBeenCalledTimes(1)
   })
 })

@@ -4,6 +4,7 @@ import {
   redactTelegramBotTokens,
   sanitizeTelegramEndpoint,
   sanitizeTelegramRequestMetadata,
+  sanitizeTelegramStructuredMetadata,
   type TelegramRequestMetadata,
 } from "./lib/error-sanitizer"
 import { logger } from "./lib/logger"
@@ -20,13 +21,9 @@ type ErrorBody = {
   description?: string
 }
 type OriginShape = {
-  httpStatus?: number
-  errorBody?: ErrorBody
-  request?: {
-    endpoint?: unknown
-    method?: unknown
-    url?: unknown
-  }
+  httpStatus?: unknown
+  errorBody?: unknown
+  request?: unknown
 }
 
 export type ChannelErrorSource = {
@@ -43,16 +40,33 @@ export type SanitizedTelegramOriginError = Error & {
   request?: TelegramRequestMetadata
 }
 
-const sanitizeErrorBody = (body?: ErrorBody): ErrorBody | undefined => {
-  if (!body) {
+const normalizeHttpStatus = (value: unknown): number =>
+  typeof value === "number" &&
+  Number.isFinite(value) &&
+  Number.isInteger(value) &&
+  value >= 100 &&
+  value <= 599
+    ? value
+    : FALLBACK_HTTP_STATUS
+
+const sanitizeErrorBody = (body: unknown): ErrorBody | undefined => {
+  const shaped = asObject<{
+    error_code?: unknown
+    description?: unknown
+  }>(body)
+  if (!shaped) {
     return
   }
 
   return {
-    error_code: body.error_code,
+    error_code:
+      typeof shaped.error_code === "number" &&
+      Number.isFinite(shaped.error_code)
+        ? shaped.error_code
+        : undefined,
     description:
-      typeof body.description === "string"
-        ? redactTelegramBotTokens(body.description)
+      typeof shaped.description === "string"
+        ? redactTelegramBotTokens(shaped.description)
         : undefined,
   }
 }
@@ -61,7 +75,7 @@ export function parseOriginError(originError: unknown): ChannelErrorSource {
   if (isHTTPError(originError)) {
     const body = sanitizeErrorBody(asObject<ErrorBody>(originError.data))
     return {
-      httpStatusCode: originError.response.status,
+      httpStatusCode: normalizeHttpStatus(originError.response.status),
       code: body?.error_code,
       message: body?.description,
     }
@@ -71,7 +85,7 @@ export function parseOriginError(originError: unknown): ChannelErrorSource {
   if (shaped?.httpStatus !== undefined) {
     const body = sanitizeErrorBody(shaped.errorBody)
     return {
-      httpStatusCode: shaped.httpStatus,
+      httpStatusCode: normalizeHttpStatus(shaped.httpStatus),
       code: body?.error_code,
       message: body?.description,
     }
@@ -89,7 +103,11 @@ export function parseOriginError(originError: unknown): ChannelErrorSource {
 const extractRequestMetadata = (
   originError: unknown,
 ): TelegramRequestMetadata | undefined => {
-  const request = asObject<OriginShape>(originError)?.request
+  const request = asObject<{
+    endpoint?: unknown
+    method?: unknown
+    url?: unknown
+  }>(asObject<OriginShape>(originError)?.request)
   if (!request) {
     return
   }
@@ -143,7 +161,7 @@ export class TelegramException extends SdkException {
     super(
       redactTelegramBotTokens(message),
       sanitizeOptionalString(code),
-      httpStatusCode,
+      normalizeHttpStatus(httpStatusCode),
       sanitizeOptionalString(subCode),
       sanitizeOptionalString(type),
     )
@@ -158,7 +176,7 @@ export class TelegramWebhookException extends TelegramException {
 
   constructor(message: string, webhookData?: unknown) {
     super(`Webhook error: ${message}`)
-    this.webhookData = webhookData
+    this.webhookData = sanitizeTelegramStructuredMetadata(webhookData)
   }
 }
 
