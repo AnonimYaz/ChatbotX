@@ -14,6 +14,7 @@ import {
 type ActionLifecycle = {
   onError?: (args: { error: { serverError?: string }; input: unknown }) => void
   onExecute: (args: { input: unknown }) => void
+  onSettled?: (args: { input: unknown }) => void
   onSuccess: (args: { input: unknown }) => void
 }
 
@@ -41,7 +42,7 @@ const messageInputHarness = vi.hoisted(() => {
 const telegramConversationA = {
   id: "conv-a",
   workspaceId: "ws-1",
-  botEnabled: false,
+  botEnabled: true,
   botResumeAt: null,
   sourceId: null,
   contactInboxes: [
@@ -597,7 +598,13 @@ describe("MessageInput manual submission seams", () => {
       messageInputHarness.reset.mockReset()
       messageInputHarness.reset.mockImplementation(
         (values: Record<string, unknown>) => {
-          messageInputHarness.values = values
+          messageInputHarness.values = {
+            ...values,
+            telegram:
+              values.telegram === undefined
+                ? undefined
+                : structuredClone(values.telegram),
+          }
         },
       )
       messageInputHarness.resetFormAndAction.mockClear()
@@ -645,22 +652,32 @@ describe("MessageInput manual submission seams", () => {
       )
     })
 
-    test("retains the exact Telegram options after the same-conversation submission is rejected", () => {
+    test("releases repeated failures while retaining only the newest Telegram retry draft", () => {
       renderConversation("conv-a")
       const lifecycle = lifecycleFor("conv-a")
-      const input = {
-        text: "Canonical fallback",
-        files: [new File(["photo"], "photo.png", { type: "image/png" })],
-        clientId: "303",
-        replyToMessageId: "reply-202",
-        replyToMessageCreatedAt: "2026-08-18T10:15:00.000Z",
-        telegram: validTelegramOptions,
-      }
+      const failedInputs = Array.from({ length: 20 }, (_, index) => ({
+        text: `Failure ${index}`,
+        files: [new File([`payload-${index}`], `failure-${index}.txt`)],
+        clientId: `failed-${index}`,
+        telegram:
+          index === 19
+            ? validTelegramOptions
+            : { html: `<b>Failure ${index}</b>` },
+      }))
 
-      act(() => lifecycle.onExecute({ input }))
-      act(() =>
-        lifecycle.onError?.({ error: { serverError: "rejected" }, input }),
-      )
+      for (const [index, input] of failedInputs.entries()) {
+        act(() => lifecycle.onExecute({ input }))
+        if (index % 2 === 0) {
+          act(() =>
+            lifecycle.onError?.({
+              error: { serverError: "rejected" },
+              input: structuredClone(input),
+            }),
+          )
+        } else {
+          act(() => lifecycle.onSettled?.({ input: structuredClone(input) }))
+        }
+      }
 
       expect(messageInputHarness.values).toEqual({
         clientId: expect.stringMatching(GENERATED_CLIENT_ID_PATTERN),
@@ -670,10 +687,24 @@ describe("MessageInput manual submission seams", () => {
         telegram: validTelegramOptions,
         text: "",
       })
-      expect(messageInputHarness.values.telegram).toBe(input.telegram)
+      expect(messageInputHarness.values.telegram).not.toBe(validTelegramOptions)
+
+      const newestDraft = { ...messageInputHarness.values }
+      act(() =>
+        lifecycle.onError?.({
+          error: { serverError: "stale" },
+          input: failedInputs[0],
+        }),
+      )
+      for (const input of failedInputs) {
+        act(() => lifecycle.onSuccess({ input }))
+      }
+
+      expect(messageInputHarness.disableBot).not.toHaveBeenCalled()
+      expect(messageInputHarness.values).toEqual(newestDraft)
     })
 
-    test("clears Telegram options and rotates the client ID after the matching submission succeeds", () => {
+    test("clears cloned Telegram retry options after the matching submission succeeds", () => {
       renderConversation("conv-a")
       const lifecycle = lifecycleFor("conv-a")
       const input = {
@@ -683,7 +714,8 @@ describe("MessageInput manual submission seams", () => {
       }
 
       act(() => lifecycle.onExecute({ input }))
-      act(() => lifecycle.onSuccess({ input }))
+      expect(messageInputHarness.values.telegram).not.toBe(input.telegram)
+      act(() => lifecycle.onSuccess({ input: structuredClone(input) }))
 
       expect(messageInputHarness.values).toEqual({
         clientId: expect.stringMatching(GENERATED_CLIENT_ID_PATTERN),
@@ -694,6 +726,23 @@ describe("MessageInput manual submission seams", () => {
         text: "",
       })
       expect(messageInputHarness.values.clientId).not.toBe(input.clientId)
+      expect(messageInputHarness.disableBot).toHaveBeenCalledWith({
+        ids: ["conv-a"],
+      })
+
+      const form = container.querySelector("form")
+      const textarea = container.querySelector("textarea")
+      if (!(form && textarea)) {
+        throw new Error("Expected the rendered MessageInput form")
+      }
+      act(() => {
+        textarea.value = "Ordinary follow-up"
+        textarea.dispatchEvent(new Event("change", { bubbles: true }))
+        form.requestSubmit()
+      })
+      expect(
+        messageInputHarness.submissions.at(-1)?.input.telegram,
+      ).toBeUndefined()
     })
 
     test("clears retained state on conversation switch and ignores late completion from the old conversation", () => {
@@ -745,13 +794,13 @@ describe("MessageInput manual submission seams", () => {
       act(() => lifecycle.onExecute({ input: firstInput }))
       act(() => lifecycle.onExecute({ input: secondInput }))
       const newerDraftClientId = messageInputHarness.values.clientId
-      act(() => lifecycle.onSuccess({ input: firstInput }))
+      act(() => lifecycle.onSuccess({ input: structuredClone(firstInput) }))
 
-      expect(messageInputHarness.values.telegram).toBe(secondInput.telegram)
+      expect(messageInputHarness.values.telegram).toEqual(secondInput.telegram)
       expect(messageInputHarness.values.clientId).toBe(newerDraftClientId)
       expect(messageInputHarness.resetFormAndAction).not.toHaveBeenCalled()
 
-      act(() => lifecycle.onSuccess({ input: secondInput }))
+      act(() => lifecycle.onSuccess({ input: structuredClone(secondInput) }))
 
       expect(messageInputHarness.values.telegram).toBeUndefined()
       expect(messageInputHarness.values.clientId).toBe(newerDraftClientId)

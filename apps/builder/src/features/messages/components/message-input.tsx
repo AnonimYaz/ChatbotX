@@ -112,12 +112,10 @@ export const MessageInput = () => {
   const previousConversationIdRef = useRef(activeConversationId)
   const manualSubmissionsRef = useRef(
     new Map<
-      object,
+      string,
       {
-        clientId: string
         conversationId: string
         draftClientId: string
-        telegram: CreateMessageRequest["telegram"]
       }
     >(),
   )
@@ -193,11 +191,9 @@ export const MessageInput = () => {
             conversation?.id === currentConversationIdRef.current
           ) {
             const draftClientId = createId()
-            manualSubmissionsRef.current.set(submittedInput, {
-              clientId,
+            manualSubmissionsRef.current.set(clientId, {
               conversationId: conversation.id,
               draftClientId,
-              telegram,
             })
             setReplyToMessage(null)
             form.reset(createManualMessageFormReset(draftClientId, telegram))
@@ -209,32 +205,48 @@ export const MessageInput = () => {
             return
           }
 
-          const submission = manualSubmissionsRef.current.get(input)
           const completedClientId =
             "clientId" in input && typeof input.clientId === "string"
               ? input.clientId
               : ""
+          const submission = manualSubmissionsRef.current.get(completedClientId)
 
           if (
             submission === undefined ||
             submission.conversationId !== currentConversationIdRef.current ||
-            submission.conversationId !== conversation?.id ||
-            submission.clientId !== completedClientId
+            submission.conversationId !== conversation?.id
           ) {
             return
           }
 
-          manualSubmissionsRef.current.delete(input)
+          manualSubmissionsRef.current.delete(completedClientId)
           if (conversation && isConversationActive(conversation)) {
             disableBot({ ids: [conversation.id] })
           }
           textareaRef.current?.focus()
 
-          if (
-            form.getValues("clientId") === submission.draftClientId &&
-            form.getValues("telegram") === submission.telegram
-          ) {
+          if (form.getValues("clientId") === submission.draftClientId) {
             form.setValue("telegram", undefined)
+          }
+        },
+        onError: ({ input }: { input: unknown }) => {
+          if (
+            typeof input === "object" &&
+            input !== null &&
+            "clientId" in input &&
+            typeof input.clientId === "string"
+          ) {
+            manualSubmissionsRef.current.delete(input.clientId)
+          }
+        },
+        onSettled: ({ input }: { input: unknown }) => {
+          if (
+            typeof input === "object" &&
+            input !== null &&
+            "clientId" in input &&
+            typeof input.clientId === "string"
+          ) {
+            manualSubmissionsRef.current.delete(input.clientId)
           }
         },
       },
