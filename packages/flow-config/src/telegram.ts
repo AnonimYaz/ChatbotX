@@ -1,11 +1,34 @@
 import { z } from "zod"
 
-const nonEmptyStringSchema = z.string().trim().min(1)
+const nonBlankStringSchema = z
+  .string()
+  .refine((value) => value.trim().length > 0, {
+    message: "String must contain at least one non-whitespace character",
+  })
 const nonBlankTextSchema = z
   .string()
   .refine((value) => value.trim().length > 0, {
     message: "Text must contain at least one non-whitespace character",
   })
+const safeIntegerSchema = z
+  .number()
+  .int()
+  .min(Number.MIN_SAFE_INTEGER)
+  .max(Number.MAX_SAFE_INTEGER)
+
+const safeTelegramUrlProtocols = new Set(["http:", "https:", "tg:"])
+
+const hasSafeTelegramUrlProtocol = (value: string): boolean => {
+  try {
+    return safeTelegramUrlProtocols.has(new URL(value).protocol)
+  } catch {
+    return false
+  }
+}
+
+const safeTelegramUrlSchema = z.url().refine(hasSafeTelegramUrlProtocol, {
+  message: "URL must use the http, https, or tg protocol",
+})
 
 export const telegramMessageEntityTypes = z.enum([
   "mention",
@@ -33,16 +56,31 @@ export type TelegramMessageEntityType = z.infer<
   typeof telegramMessageEntityTypes
 >
 
-export const telegramUserSchema = z.object({
-  id: z.number().int(),
+export const telegramUserSchema = z.strictObject({
+  id: safeIntegerSchema.positive().max(2 ** 52 - 1),
   isBot: z.boolean(),
-  firstName: nonEmptyStringSchema,
+  firstName: nonBlankStringSchema,
+  lastName: nonBlankStringSchema.optional(),
+  username: nonBlankStringSchema.optional(),
+  languageCode: nonBlankStringSchema.optional(),
+  isPremium: z.boolean().optional(),
+  addedToAttachmentMenu: z.boolean().optional(),
+  canJoinGroups: z.boolean().optional(),
+  canReadAllGroupMessages: z.boolean().optional(),
+  supportsGuestQueries: z.boolean().optional(),
+  supportsInlineQueries: z.boolean().optional(),
+  canConnectToBusiness: z.boolean().optional(),
+  hasMainWebApp: z.boolean().optional(),
+  hasTopicsEnabled: z.boolean().optional(),
+  allowsUsersToCreateTopics: z.boolean().optional(),
+  canManageBots: z.boolean().optional(),
+  supportsJoinRequestQueries: z.boolean().optional(),
 })
 export type TelegramUser = z.infer<typeof telegramUserSchema>
 
 const telegramMessageEntityRangeShape = {
-  offset: z.number().int().nonnegative(),
-  length: z.number().int().positive(),
+  offset: safeIntegerSchema.nonnegative(),
+  length: safeIntegerSchema.positive(),
 }
 
 const exactTelegramMessageEntitySchema = <
@@ -74,12 +112,12 @@ export const telegramMessageEntitySchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("pre"),
     ...telegramMessageEntityRangeShape,
-    language: nonEmptyStringSchema.optional(),
+    language: nonBlankStringSchema.optional(),
   }),
   z.strictObject({
     type: z.literal("text_link"),
     ...telegramMessageEntityRangeShape,
-    url: z.url(),
+    url: safeTelegramUrlSchema,
   }),
   z.strictObject({
     type: z.literal("text_mention"),
@@ -89,34 +127,54 @@ export const telegramMessageEntitySchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("custom_emoji"),
     ...telegramMessageEntityRangeShape,
-    customEmojiId: nonEmptyStringSchema,
+    customEmojiId: nonBlankStringSchema,
   }),
   z.strictObject({
     type: z.literal("date_time"),
     ...telegramMessageEntityRangeShape,
-    unixTime: z.number().int(),
-    dateTimeFormat: nonEmptyStringSchema.optional(),
+    unixTime: safeIntegerSchema,
+    dateTimeFormat: nonBlankStringSchema.optional(),
   }),
 ])
 export type TelegramMessageEntity = z.infer<typeof telegramMessageEntitySchema>
 
 type TelegramEntityRange = Pick<TelegramMessageEntity, "offset" | "length">
 
+const isHighSurrogate = (codeUnit: number): boolean =>
+  codeUnit >= 0xd8_00 && codeUnit <= 0xdb_ff
+
+const isLowSurrogate = (codeUnit: number): boolean =>
+  codeUnit >= 0xdc_00 && codeUnit <= 0xdf_ff
+
+const isUtf16CodePointBoundary = (text: string, index: number): boolean =>
+  index === 0 ||
+  index === text.length ||
+  !(
+    isHighSurrogate(text.charCodeAt(index - 1)) &&
+    isLowSurrogate(text.charCodeAt(index))
+  )
+
 export const validateTelegramEntityRanges = (
   text: string,
   entities: readonly TelegramEntityRange[],
 ): boolean =>
-  entities.every(
-    ({ offset, length }) =>
-      Number.isInteger(offset) &&
+  entities.every(({ offset, length }) => {
+    const end = offset + length
+
+    return (
+      Number.isSafeInteger(offset) &&
       offset >= 0 &&
-      Number.isInteger(length) &&
+      Number.isSafeInteger(length) &&
       length > 0 &&
-      offset + length <= text.length,
-  )
+      Number.isSafeInteger(end) &&
+      end <= text.length &&
+      isUtf16CodePointBoundary(text, offset) &&
+      isUtf16CodePointBoundary(text, end)
+    )
+  })
 
 export const telegramMessageBlockSchema = z
-  .object({
+  .strictObject({
     text: nonBlankTextSchema,
     entities: z.array(telegramMessageEntitySchema),
   })
@@ -132,7 +190,7 @@ export const telegramMessageBlockSchema = z
 export type TelegramMessageBlock = z.infer<typeof telegramMessageBlockSchema>
 
 export const telegramRichMessageSchema = z
-  .object({
+  .strictObject({
     html: nonBlankTextSchema.optional(),
     markdown: nonBlankTextSchema.optional(),
     blocks: z.array(telegramMessageBlockSchema).min(1).optional(),
@@ -146,7 +204,7 @@ export const telegramRichMessageSchema = z
 export type TelegramRichMessage = z.infer<typeof telegramRichMessageSchema>
 
 export const telegramMessageOptionsSchema = z
-  .object({
+  .strictObject({
     html: nonBlankTextSchema.optional(),
     entities: z.array(telegramMessageEntitySchema).optional(),
   })

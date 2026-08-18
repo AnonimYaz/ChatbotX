@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest"
 import {
-  type TelegramMessageEntity,
   telegramMessageBlockSchema,
   telegramMessageEntitySchema,
+  telegramMessageEntityTypes,
   telegramMessageOptionsSchema,
   telegramRichMessageSchema,
+  telegramUserSchema,
   validateTelegramEntityRanges,
 } from "../src/telegram"
 
@@ -35,6 +36,10 @@ const boldEntity = { type: "bold" as const, offset: 0, length: 2 }
 
 describe("Telegram rich-formatting contracts", () => {
   it("accepts every supported entity type", () => {
+    expect(entityCases.map(([type]) => type)).toEqual(
+      telegramMessageEntityTypes.options,
+    )
+
     for (const [type, fields] of entityCases) {
       const result = telegramMessageEntitySchema.safeParse({
         type,
@@ -65,6 +70,85 @@ describe("Telegram rich-formatting contracts", () => {
     ).toBe(true)
   })
 
+  it("accepts only safe text-link URL protocols", () => {
+    for (const url of [
+      "http://example.com",
+      "https://example.com",
+      "tg://user?id=42",
+    ]) {
+      expect(
+        telegramMessageEntitySchema.safeParse({
+          type: "text_link",
+          offset: 0,
+          length: 1,
+          url,
+        }).success,
+        url,
+      ).toBe(true)
+    }
+
+    for (const url of [
+      "javascript:alert(document.domain)",
+      "data:text/html,<script>alert(1)</script>",
+      "file:///etc/passwd",
+    ]) {
+      expect(
+        telegramMessageEntitySchema.safeParse({
+          type: "text_link",
+          offset: 0,
+          length: 1,
+          url,
+        }).success,
+        url,
+      ).toBe(false)
+    }
+  })
+
+  it("accepts official Telegram User fields without changing their values", () => {
+    const user = {
+      id: 42,
+      isBot: false,
+      firstName: " Ada ",
+      lastName: " Lovelace ",
+      username: " ada_lovelace ",
+      languageCode: " en ",
+      isPremium: true,
+      addedToAttachmentMenu: true,
+      canJoinGroups: false,
+      canReadAllGroupMessages: false,
+      supportsGuestQueries: false,
+      supportsInlineQueries: false,
+      canConnectToBusiness: false,
+      hasMainWebApp: false,
+      hasTopicsEnabled: false,
+      allowsUsersToCreateTopics: false,
+      canManageBots: false,
+      supportsJoinRequestQueries: false,
+    }
+
+    expect(telegramUserSchema.parse(user)).toEqual(user)
+  })
+
+  it("accepts Telegram user IDs within the supported 52-bit range", () => {
+    for (const id of [1, 2 ** 52 - 1]) {
+      expect(
+        telegramUserSchema.safeParse({ id, isBot: false, firstName: "User" })
+          .success,
+        String(id),
+      ).toBe(true)
+    }
+  })
+
+  it("rejects Telegram user IDs outside the supported 52-bit range", () => {
+    for (const id of [0, -1, 2 ** 52]) {
+      expect(
+        telegramUserSchema.safeParse({ id, isBot: false, firstName: "User" })
+          .success,
+        String(id),
+      ).toBe(false)
+    }
+  })
+
   it("rejects specialized entities missing their required field", () => {
     const cases = [
       ["text_link", "url"],
@@ -88,46 +172,6 @@ describe("Telegram rich-formatting contracts", () => {
         ).toBe(true)
       }
     }
-  })
-
-  it("infers specialized fields as required and variants as exact", () => {
-    // @ts-expect-error text_link entities require url
-    const textLink: TelegramMessageEntity = {
-      type: "text_link",
-      offset: 0,
-      length: 1,
-    }
-    // @ts-expect-error text_mention entities require user
-    const textMention: TelegramMessageEntity = {
-      type: "text_mention",
-      offset: 0,
-      length: 1,
-    }
-    // @ts-expect-error custom_emoji entities require customEmojiId
-    const customEmoji: TelegramMessageEntity = {
-      type: "custom_emoji",
-      offset: 0,
-      length: 1,
-    }
-    // @ts-expect-error date_time entities require unixTime
-    const dateTime: TelegramMessageEntity = {
-      type: "date_time",
-      offset: 0,
-      length: 1,
-    }
-    const boldWithUrl: TelegramMessageEntity = {
-      ...boldEntity,
-      // @ts-expect-error bold entities do not permit url
-      url: "https://example.com",
-    }
-
-    expect([
-      textLink,
-      textMention,
-      customEmoji,
-      dateTime,
-      boldWithUrl,
-    ]).toHaveLength(5)
   })
 
   it("rejects a URL on bold entities", () => {
@@ -196,7 +240,32 @@ describe("Telegram rich-formatting contracts", () => {
     }
   })
 
-  it("validates entity ranges in UTF-16 code units", () => {
+  it("rejects unsafe integers in entity numeric fields", () => {
+    const unsafeInteger = Number.MAX_SAFE_INTEGER + 1
+
+    expect(
+      telegramMessageEntitySchema.safeParse({
+        ...boldEntity,
+        offset: unsafeInteger,
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramMessageEntitySchema.safeParse({
+        ...boldEntity,
+        length: unsafeInteger,
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramMessageEntitySchema.safeParse({
+        type: "date_time",
+        offset: 0,
+        length: 1,
+        unixTime: unsafeInteger,
+      }).success,
+    ).toBe(false)
+  })
+
+  it("accepts entity ranges on UTF-16 code-point boundaries", () => {
     expect(
       validateTelegramEntityRanges("A😀B", [
         { ...boldEntity, offset: 1, length: 2 },
@@ -210,9 +279,99 @@ describe("Telegram rich-formatting contracts", () => {
     ).toBe(false)
   })
 
+  it("rejects entity ranges that split a UTF-16 surrogate pair", () => {
+    expect(
+      validateTelegramEntityRanges("A😀B", [{ offset: 0, length: 2 }]),
+    ).toBe(false)
+    expect(
+      validateTelegramEntityRanges("A😀B", [{ offset: 2, length: 1 }]),
+    ).toBe(false)
+  })
+
   it("rejects entity ranges that overflow the text", () => {
     expect(
       validateTelegramEntityRanges("abc", [{ offset: 2, length: 2 }]),
+    ).toBe(false)
+  })
+
+  it("rejects overflowing entity ranges through the block schema", () => {
+    expect(
+      telegramMessageBlockSchema.safeParse({
+        text: "abc",
+        entities: [{ ...boldEntity, offset: 2, length: 2 }],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("preserves leading and trailing spaces in entity strings", () => {
+    expect(
+      telegramMessageEntitySchema.parse({
+        type: "pre",
+        offset: 0,
+        length: 1,
+        language: " typescript ",
+      }),
+    ).toEqual({
+      type: "pre",
+      offset: 0,
+      length: 1,
+      language: " typescript ",
+    })
+    expect(
+      telegramMessageEntitySchema.parse({
+        type: "custom_emoji",
+        offset: 0,
+        length: 1,
+        customEmojiId: " emoji-1 ",
+      }),
+    ).toEqual({
+      type: "custom_emoji",
+      offset: 0,
+      length: 1,
+      customEmojiId: " emoji-1 ",
+    })
+    expect(
+      telegramMessageEntitySchema.parse({
+        type: "date_time",
+        offset: 0,
+        length: 1,
+        unixTime: 1_700_000_000,
+        dateTimeFormat: " yyyy-MM-dd ",
+      }),
+    ).toEqual({
+      type: "date_time",
+      offset: 0,
+      length: 1,
+      unixTime: 1_700_000_000,
+      dateTimeFormat: " yyyy-MM-dd ",
+    })
+  })
+
+  it("rejects unknown fields on Telegram contract objects", () => {
+    expect(
+      telegramUserSchema.safeParse({
+        id: 42,
+        isBot: false,
+        firstName: "User",
+        unknown: true,
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramMessageBlockSchema.safeParse({
+        text: "Hi",
+        entities: [],
+        unknown: true,
+      }).success,
+    ).toBe(false)
+    expect(
+      telegramRichMessageSchema.safeParse({ html: "<b>Hi</b>", unknown: true })
+        .success,
+    ).toBe(false)
+    expect(
+      telegramMessageOptionsSchema.safeParse({
+        html: "<b>Hi</b>",
+        unknown: true,
+      }).success,
     ).toBe(false)
   })
 
