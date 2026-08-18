@@ -37,7 +37,7 @@ const telegramFixture = {
 }
 
 const telegramButtonFixture = {
-  iconCustomEmojiId: "emoji-1",
+  iconCustomEmojiId: "5368324170671202286",
   style: "success",
 }
 

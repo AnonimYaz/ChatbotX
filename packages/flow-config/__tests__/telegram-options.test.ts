@@ -1,7 +1,15 @@
 import { describe, expect, it } from "vitest"
 import {
+  TELEGRAM_CAPTION_MAX_ENTITIES,
+  TELEGRAM_CAPTION_MAX_FORMATTED_SOURCE_UTF16_CODE_UNITS,
+  TELEGRAM_CAPTION_MAX_TEXT_UTF16_CODE_UNITS,
+  TELEGRAM_MESSAGE_MAX_ENTITIES,
+  TELEGRAM_MESSAGE_MAX_FORMATTED_SOURCE_UTF16_CODE_UNITS,
+  TELEGRAM_MESSAGE_MAX_TEXT_UTF16_CODE_UNITS,
+  TELEGRAM_URL_MAX_LENGTH,
   telegramButtonAppearanceSchema,
   telegramCaptionOptionsSchema,
+  telegramCustomEmojiIdSchema,
   telegramDraftSequenceSchema,
   telegramLinkPreviewOptionsSchema,
   telegramMessageOptionsSchema,
@@ -40,6 +48,37 @@ const validDraftSequence = {
 }
 
 const astralEmoji = "😀"
+const MESSAGE_TEXT_MAX_UTF16_CODE_UNITS = 4096
+const CAPTION_TEXT_MAX_UTF16_CODE_UNITS = 1024
+const URL_MAX_LENGTH = 2048
+const MESSAGE_FORMATTED_SOURCE_MAX_UTF16_CODE_UNITS = 16_384
+const CAPTION_FORMATTED_SOURCE_MAX_UTF16_CODE_UNITS = 4096
+const MESSAGE_MAX_ENTITIES = 4096
+const CAPTION_MAX_ENTITIES = 1024
+const realisticCustomEmojiId = "5368324170671202286"
+
+const telegramConventionalExports = {
+  TELEGRAM_CAPTION_MAX_ENTITIES,
+  TELEGRAM_CAPTION_MAX_FORMATTED_SOURCE_UTF16_CODE_UNITS,
+  TELEGRAM_CAPTION_MAX_TEXT_UTF16_CODE_UNITS,
+  TELEGRAM_MESSAGE_MAX_ENTITIES,
+  TELEGRAM_MESSAGE_MAX_FORMATTED_SOURCE_UTF16_CODE_UNITS,
+  TELEGRAM_MESSAGE_MAX_TEXT_UTF16_CODE_UNITS,
+  TELEGRAM_URL_MAX_LENGTH,
+  telegramCustomEmojiIdSchema,
+}
+
+const makeEntities = (count: number) =>
+  Array.from({ length: count }, () => ({
+    type: "bold" as const,
+    offset: 0,
+    length: 1,
+  }))
+
+const withCustomArrayPrototype = <Item>(items: Item[]): Item[] => {
+  Object.setPrototypeOf(items, Object.create(Array.prototype))
+  return items
+}
 
 const makeDraftUpdates = (count: number) =>
   Array.from({ length: count }, (_, index) => ({
@@ -53,11 +92,43 @@ const makeDraftSequence = (overrides: Record<string, unknown> = {}) => ({
   ...overrides,
 })
 
+describe("Telegram conventional option limits", () => {
+  it("exports explicit finite conventional limits and the custom emoji schema", () => {
+    expect({
+      messageText:
+        telegramConventionalExports.TELEGRAM_MESSAGE_MAX_TEXT_UTF16_CODE_UNITS,
+      captionText:
+        telegramConventionalExports.TELEGRAM_CAPTION_MAX_TEXT_UTF16_CODE_UNITS,
+      url: telegramConventionalExports.TELEGRAM_URL_MAX_LENGTH,
+      messageFormattedSource:
+        telegramConventionalExports.TELEGRAM_MESSAGE_MAX_FORMATTED_SOURCE_UTF16_CODE_UNITS,
+      captionFormattedSource:
+        telegramConventionalExports.TELEGRAM_CAPTION_MAX_FORMATTED_SOURCE_UTF16_CODE_UNITS,
+      messageEntities:
+        telegramConventionalExports.TELEGRAM_MESSAGE_MAX_ENTITIES,
+      captionEntities:
+        telegramConventionalExports.TELEGRAM_CAPTION_MAX_ENTITIES,
+    }).toEqual({
+      messageText: MESSAGE_TEXT_MAX_UTF16_CODE_UNITS,
+      captionText: CAPTION_TEXT_MAX_UTF16_CODE_UNITS,
+      url: URL_MAX_LENGTH,
+      messageFormattedSource: MESSAGE_FORMATTED_SOURCE_MAX_UTF16_CODE_UNITS,
+      captionFormattedSource: CAPTION_FORMATTED_SOURCE_MAX_UTF16_CODE_UNITS,
+      messageEntities: MESSAGE_MAX_ENTITIES,
+      captionEntities: CAPTION_MAX_ENTITIES,
+    })
+    expect(
+      telegramConventionalExports.telegramCustomEmojiIdSchema,
+    ).toBeDefined()
+  })
+})
+
 describe("telegramMessageOptionsSchema", () => {
   it("round-trips the full persisted camelCase options shape", () => {
     const input = {
       richMessage: validRichMessage,
       caption: {
+        text: "Hello",
         entities: validEntities,
         hasSpoiler: true,
         showCaptionAboveMedia: true,
@@ -116,6 +187,51 @@ describe("telegramMessageOptionsSchema", () => {
     { entities: validEntities },
   ])("continues to parse the legacy shape %#", (input) => {
     expect(telegramMessageOptionsSchema.parse(input)).toEqual(input)
+  })
+
+  it("bounds raw HTML source without treating markup length as rendered length", () => {
+    const renderedLimitWithMarkup = `<b>${"x".repeat(
+      MESSAGE_TEXT_MAX_UTF16_CODE_UNITS,
+    )}</b>`
+    const atSourceLimit = "x".repeat(
+      MESSAGE_FORMATTED_SOURCE_MAX_UTF16_CODE_UNITS,
+    )
+
+    expect(
+      telegramMessageOptionsSchema.safeParse({ html: renderedLimitWithMarkup })
+        .success,
+    ).toBe(true)
+    expect(
+      telegramMessageOptionsSchema.safeParse({ html: atSourceLimit }).success,
+    ).toBe(true)
+    expect(
+      telegramMessageOptionsSchema.safeParse({ html: `${atSourceLimit}x` })
+        .success,
+    ).toBe(false)
+  })
+
+  it("accepts the entity-array limit and rejects one more entity", () => {
+    expect(
+      telegramMessageOptionsSchema.safeParse({
+        entities: makeEntities(MESSAGE_MAX_ENTITIES),
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramMessageOptionsSchema.safeParse({
+        entities: makeEntities(MESSAGE_MAX_ENTITIES + 1),
+      }).success,
+    ).toBe(false)
+  })
+
+  it("rejects sparse and custom-prototype message entity arrays", () => {
+    const sparseEntities = new Array(MESSAGE_MAX_ENTITIES)
+    const prototypeEntities = withCustomArrayPrototype(makeEntities(1))
+
+    for (const entities of [sparseEntities, prototypeEntities]) {
+      expect(telegramMessageOptionsSchema.safeParse({ entities }).success).toBe(
+        false,
+      )
+    }
   })
 
   it("accepts a final rich message without draft updates", () => {
@@ -224,12 +340,19 @@ describe("telegramCaptionOptionsSchema", () => {
     expect(telegramCaptionOptionsSchema.parse(input)).toEqual(input)
   })
 
-  it("accepts entity captions", () => {
+  it("accepts canonical explicit-text captions with entities", () => {
     const input = {
+      text: "Hello",
       entities: validEntities,
       hasSpoiler: false,
       showCaptionAboveMedia: false,
     }
+
+    expect(telegramCaptionOptionsSchema.parse(input)).toEqual(input)
+  })
+
+  it("accepts explicit caption text without entities", () => {
+    const input = { text: "Plain caption" }
 
     expect(telegramCaptionOptionsSchema.parse(input)).toEqual(input)
   })
@@ -243,13 +366,126 @@ describe("telegramCaptionOptionsSchema", () => {
     expect(telegramCaptionOptionsSchema.parse(input)).toEqual(input)
   })
 
-  it("rejects combining caption HTML with entities", () => {
+  it("counts explicit caption text in UTF-16 code units", () => {
+    const atLimit = astralEmoji.repeat(
+      CAPTION_TEXT_MAX_UTF16_CODE_UNITS / astralEmoji.length,
+    )
+
+    expect(
+      telegramCaptionOptionsSchema.safeParse({ text: atLimit }).success,
+    ).toBe(true)
+    expect(
+      telegramCaptionOptionsSchema.safeParse({ text: `${atLimit}x` }).success,
+    ).toBe(false)
+  })
+
+  it("bounds raw caption HTML without equating source and rendered lengths", () => {
+    const renderedLimitWithMarkup = `<b>${"x".repeat(
+      CAPTION_TEXT_MAX_UTF16_CODE_UNITS,
+    )}</b>`
+    const atSourceLimit = "x".repeat(
+      CAPTION_FORMATTED_SOURCE_MAX_UTF16_CODE_UNITS,
+    )
+
+    expect(
+      telegramCaptionOptionsSchema.safeParse({ html: renderedLimitWithMarkup })
+        .success,
+    ).toBe(true)
+    expect(
+      telegramCaptionOptionsSchema.safeParse({ html: atSourceLimit }).success,
+    ).toBe(true)
+    expect(
+      telegramCaptionOptionsSchema.safeParse({ html: `${atSourceLimit}x` })
+        .success,
+    ).toBe(false)
+  })
+
+  it("requires exact text whenever caption entities are present", () => {
+    expect(
+      telegramCaptionOptionsSchema.safeParse({ entities: validEntities })
+        .success,
+    ).toBe(false)
+  })
+
+  it("validates caption entity ranges against the exact UTF-16 text", () => {
     expect(
       telegramCaptionOptionsSchema.safeParse({
-        html: "<b>Caption</b>",
-        entities: validEntities,
+        text: "A😀B",
+        entities: [{ type: "bold", offset: 1, length: 2 }],
+      }).success,
+    ).toBe(true)
+
+    for (const entities of [
+      [{ type: "bold" as const, offset: 1, length: 1 }],
+      [{ type: "bold" as const, offset: 2, length: 1 }],
+      [{ type: "bold" as const, offset: 3, length: 2 }],
+    ]) {
+      expect(
+        telegramCaptionOptionsSchema.safeParse({ text: "A😀B", entities })
+          .success,
+      ).toBe(false)
+    }
+  })
+
+  it("accepts nested caption entities and rejects crossing ranges", () => {
+    expect(
+      telegramCaptionOptionsSchema.safeParse({
+        text: "abcd",
+        entities: [
+          { type: "bold", offset: 0, length: 4 },
+          { type: "italic", offset: 1, length: 2 },
+        ],
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramCaptionOptionsSchema.safeParse({
+        text: "abcd",
+        entities: [
+          { type: "bold", offset: 0, length: 3 },
+          { type: "italic", offset: 2, length: 2 },
+        ],
       }).success,
     ).toBe(false)
+  })
+
+  it("accepts the caption entity limit and rejects one more entity", () => {
+    expect(
+      telegramCaptionOptionsSchema.safeParse({
+        text: "x",
+        entities: makeEntities(CAPTION_MAX_ENTITIES),
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramCaptionOptionsSchema.safeParse({
+        text: "x",
+        entities: makeEntities(CAPTION_MAX_ENTITIES + 1),
+      }).success,
+    ).toBe(false)
+  })
+
+  it("rejects sparse and custom-prototype caption entity arrays", () => {
+    const sparseEntities = new Array(CAPTION_MAX_ENTITIES)
+    const prototypeEntities = withCustomArrayPrototype(makeEntities(1))
+
+    for (const entities of [sparseEntities, prototypeEntities]) {
+      expect(
+        telegramCaptionOptionsSchema.safeParse({ text: "x", entities }).success,
+      ).toBe(false)
+    }
+  })
+
+  it.each([
+    {
+      html: "<b>Caption</b>",
+      text: "Caption",
+    },
+    {
+      html: "<b>Caption</b>",
+      text: "Caption",
+      entities: validEntities,
+    },
+  ])("rejects combining caption HTML with explicit text %#", (input) => {
+    expect(telegramCaptionOptionsSchema.safeParse(input).success).toBe(false)
   })
 
   it.each([
@@ -277,6 +513,20 @@ describe("telegramLinkPreviewOptionsSchema", () => {
     "https://example.com/preview",
   ])("accepts the preview URL %s", (url) => {
     expect(telegramLinkPreviewOptionsSchema.parse({ url })).toEqual({ url })
+  })
+
+  it("accepts a 2048-character preview URL and rejects one character more", () => {
+    const prefix = "https://example.com/"
+    const atLimit = `${prefix}${"x".repeat(URL_MAX_LENGTH - prefix.length)}`
+
+    expect(atLimit).toHaveLength(URL_MAX_LENGTH)
+    expect(
+      telegramLinkPreviewOptionsSchema.safeParse({ url: atLimit }).success,
+    ).toBe(true)
+    expect(
+      telegramLinkPreviewOptionsSchema.safeParse({ url: `${atLimit}x` })
+        .success,
+    ).toBe(false)
   })
 
   it.each([
@@ -342,10 +592,10 @@ describe("telegramButtonAppearanceSchema", () => {
   })
 
   it.each([
-    "x",
-    "x".repeat(256),
-    "  custom-emoji-id  ",
-  ])("preserves a valid custom emoji ID (%s)", (iconCustomEmojiId) => {
+    "1",
+    realisticCustomEmojiId,
+    "9223372036854775807",
+  ])("preserves a valid decimal 64-bit custom emoji ID (%s)", (iconCustomEmojiId) => {
     const input = { iconCustomEmojiId }
 
     expect(telegramButtonAppearanceSchema.parse(input)).toEqual(input)
@@ -353,33 +603,16 @@ describe("telegramButtonAppearanceSchema", () => {
 
   it.each([
     "",
-    " ",
-    "\t\n",
-  ])("rejects a blank custom emoji ID %#", (iconCustomEmojiId) => {
+    "0",
+    "emoji-123",
+    "+1",
+    "-1",
+    " 5368324170671202286",
+    "5368324170671202286 ",
+    "9223372036854775808",
+  ])("rejects the custom emoji ID %#", (iconCustomEmojiId) => {
     expect(
       telegramButtonAppearanceSchema.safeParse({ iconCustomEmojiId }).success,
-    ).toBe(false)
-  })
-
-  it("rejects a 257-character custom emoji ID", () => {
-    expect(
-      telegramButtonAppearanceSchema.safeParse({
-        iconCustomEmojiId: "x".repeat(257),
-      }).success,
-    ).toBe(false)
-  })
-
-  it("accepts 256 astral emoji code points in a custom emoji ID", () => {
-    const input = { iconCustomEmojiId: astralEmoji.repeat(256) }
-
-    expect(telegramButtonAppearanceSchema.parse(input)).toEqual(input)
-  })
-
-  it("rejects 257 astral emoji code points in a custom emoji ID", () => {
-    expect(
-      telegramButtonAppearanceSchema.safeParse({
-        iconCustomEmojiId: astralEmoji.repeat(257),
-      }).success,
     ).toBe(false)
   })
 })

@@ -15,6 +15,10 @@ const _outgoingMessage: OutgoingMessage = {
   contentAttributes: {
     telegram: {
       html: "<b>Hello</b>",
+      caption: {
+        text: "Photo caption",
+        entities: [{ type: "bold", offset: 0, length: 5 }],
+      },
       linkPreviewOptions: { isDisabled: true },
       disableNotification: true,
     },
@@ -39,7 +43,7 @@ const _button: MessageButtonTemplate = {
   buttonType: "postback",
   postback: "continue",
   telegram: {
-    iconCustomEmojiId: "emoji-1",
+    iconCustomEmojiId: "5368324170671202286",
     style: "success",
   },
 }
@@ -74,6 +78,23 @@ const _invalidKeyboardMode: OutgoingMessage = {
     telegram: {
       // @ts-expect-error Telegram keyboard modes are constrained.
       keyboardMode: "invalid",
+    },
+  },
+}
+
+const _invalidCaptionEntitiesWithoutText: OutgoingMessage = {
+  id: "message-4",
+  workspaceId: "workspace-1",
+  conversationId: "conversation-1",
+  contentType: "text",
+  text: "Hello",
+  messageType: "outgoing",
+  contentAttributes: {
+    telegram: {
+      // @ts-expect-error Telegram caption entities require their exact text.
+      caption: {
+        entities: [{ type: "bold" as const, offset: 0, length: 1 }],
+      },
     },
   },
 }

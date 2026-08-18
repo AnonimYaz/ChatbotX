@@ -1,4 +1,5 @@
 import type {
+  TelegramCaptionOptions,
   TelegramMessageEntity,
   TelegramRichDraftMessage,
   TelegramRichMessage,
@@ -45,7 +46,7 @@ export const validTelegramMessageEntities: readonly TelegramMessageEntity[] = [
     type: "custom_emoji",
     offset: 0,
     length: 1,
-    customEmojiId: "emoji-1",
+    customEmojiId: "5368324170671202286",
   },
   {
     type: "date_time",
@@ -122,6 +123,31 @@ export const boldWithSpecializedField: TelegramMessageEntity = {
   length: 1,
   // @ts-expect-error bold entities do not permit specialized fields
   url: "https://example.com",
+}
+
+export const captionWithExplicitEntities: TelegramCaptionOptions = {
+  text: "Hello",
+  entities: [{ type: "bold", offset: 0, length: 5 }],
+  showCaptionAboveMedia: true,
+}
+
+export const captionWithExplicitText: TelegramCaptionOptions = {
+  text: "Plain caption",
+}
+
+export const mediaOnlyCaptionOptions: TelegramCaptionOptions = {
+  hasSpoiler: true,
+}
+
+// @ts-expect-error caption entities require their exact text
+export const captionEntitiesWithoutText: TelegramCaptionOptions = {
+  entities: [{ type: "bold" as const, offset: 0, length: 5 }],
+}
+
+// @ts-expect-error caption HTML excludes explicit text and entities
+export const captionWithHtmlAndText: TelegramCaptionOptions = {
+  html: "<b>Hello</b>",
+  text: "Hello",
 }
 
 export const validTelegramRichMessages: readonly TelegramRichMessage[] = [

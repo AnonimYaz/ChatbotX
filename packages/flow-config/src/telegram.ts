@@ -1,5 +1,13 @@
 import { z } from "zod"
 
+export const TELEGRAM_MESSAGE_MAX_TEXT_UTF16_CODE_UNITS = 4096
+export const TELEGRAM_CAPTION_MAX_TEXT_UTF16_CODE_UNITS = 1024
+export const TELEGRAM_URL_MAX_LENGTH = 2048
+export const TELEGRAM_MESSAGE_MAX_FORMATTED_SOURCE_UTF16_CODE_UNITS = 16_384
+export const TELEGRAM_CAPTION_MAX_FORMATTED_SOURCE_UTF16_CODE_UNITS = 4096
+export const TELEGRAM_MESSAGE_MAX_ENTITIES = 4096
+export const TELEGRAM_CAPTION_MAX_ENTITIES = 1024
+
 const nonBlankStringSchema = z
   .string()
   .refine((value) => value.trim().length > 0, {
@@ -16,6 +24,64 @@ const safeIntegerSchema = z
   .min(Number.MIN_SAFE_INTEGER)
   .max(Number.MAX_SAFE_INTEGER)
 
+const createBoundedNonBlankTextSchema = (maximum: number) =>
+  z
+    .string()
+    .max(maximum)
+    .refine((value) => value.trim().length > 0, {
+      message: "Text must contain at least one non-whitespace character",
+    })
+
+const telegramMessageTextSchema = createBoundedNonBlankTextSchema(
+  TELEGRAM_MESSAGE_MAX_TEXT_UTF16_CODE_UNITS,
+)
+const telegramCaptionTextSchema = createBoundedNonBlankTextSchema(
+  TELEGRAM_CAPTION_MAX_TEXT_UTF16_CODE_UNITS,
+)
+const telegramMessageFormattedSourceSchema = createBoundedNonBlankTextSchema(
+  TELEGRAM_MESSAGE_MAX_FORMATTED_SOURCE_UTF16_CODE_UNITS,
+)
+const telegramCaptionFormattedSourceSchema = createBoundedNonBlankTextSchema(
+  TELEGRAM_CAPTION_MAX_FORMATTED_SOURCE_UTF16_CODE_UNITS,
+)
+
+const isPlainDenseArrayWithinLimit = (
+  value: unknown,
+  maximum: number,
+): value is unknown[] => {
+  try {
+    if (
+      !Array.isArray(value) ||
+      Object.getPrototypeOf(value) !== Array.prototype ||
+      value.length > maximum
+    ) {
+      return false
+    }
+
+    for (let index = 0; index < value.length; index += 1) {
+      const descriptor = Object.getOwnPropertyDescriptor(value, index)
+      if (!(descriptor && "value" in descriptor)) {
+        return false
+      }
+    }
+
+    return true
+  } catch {
+    return false
+  }
+}
+
+const createBoundedPlainDenseArraySchema = <ElementSchema extends z.ZodType>(
+  elementSchema: ElementSchema,
+  maximum: number,
+) =>
+  z
+    .unknown()
+    .refine((value) => isPlainDenseArrayWithinLimit(value, maximum), {
+      message: `Array must be plain, dense, and contain at most ${maximum} items`,
+    })
+    .pipe(z.array(elementSchema).max(maximum))
+
 const safeTelegramUrlProtocols = new Set(["http:", "https:", "tg:"])
 
 const hasSafeTelegramUrlProtocol = (value: string): boolean => {
@@ -26,9 +92,30 @@ const hasSafeTelegramUrlProtocol = (value: string): boolean => {
   }
 }
 
-const safeTelegramUrlSchema = z.url().refine(hasSafeTelegramUrlProtocol, {
-  message: "URL must use the http, https, or tg protocol",
-})
+const boundedTelegramUrlSchema = z
+  .string()
+  .max(TELEGRAM_URL_MAX_LENGTH)
+  .pipe(z.url())
+
+const safeTelegramUrlSchema = boundedTelegramUrlSchema.refine(
+  hasSafeTelegramUrlProtocol,
+  {
+    message: "URL must use the http, https, or tg protocol",
+  },
+)
+
+const TELEGRAM_SIGNED_64_BIT_MAX_DECIMAL = "9223372036854775807"
+
+export const telegramCustomEmojiIdSchema = z
+  .string()
+  .max(TELEGRAM_SIGNED_64_BIT_MAX_DECIMAL.length)
+  .regex(/^[1-9][0-9]*$/)
+  .refine(
+    (value) =>
+      value.length < TELEGRAM_SIGNED_64_BIT_MAX_DECIMAL.length ||
+      value <= TELEGRAM_SIGNED_64_BIT_MAX_DECIMAL,
+    { message: "Custom emoji ID must fit in a positive signed 64-bit integer" },
+  )
 
 export const telegramMessageEntityTypes = z.enum([
   "mention",
@@ -127,7 +214,7 @@ export const telegramMessageEntitySchema = z.discriminatedUnion("type", [
   z.strictObject({
     type: z.literal("custom_emoji"),
     ...telegramMessageEntityRangeShape,
-    customEmojiId: nonBlankStringSchema,
+    customEmojiId: telegramCustomEmojiIdSchema,
   }),
   z.strictObject({
     type: z.literal("date_time"),
@@ -137,6 +224,15 @@ export const telegramMessageEntitySchema = z.discriminatedUnion("type", [
   }),
 ])
 export type TelegramMessageEntity = z.infer<typeof telegramMessageEntitySchema>
+
+const telegramMessageEntitiesSchema = createBoundedPlainDenseArraySchema(
+  telegramMessageEntitySchema,
+  TELEGRAM_MESSAGE_MAX_ENTITIES,
+)
+const telegramCaptionEntitiesSchema = createBoundedPlainDenseArraySchema(
+  telegramMessageEntitySchema,
+  TELEGRAM_CAPTION_MAX_ENTITIES,
+)
 
 type TelegramEntityRange = Pick<TelegramMessageEntity, "offset" | "length">
 
@@ -157,26 +253,66 @@ const isUtf16CodePointBoundary = (text: string, index: number): boolean =>
 export const validateTelegramEntityRanges = (
   text: string,
   entities: readonly TelegramEntityRange[],
-): boolean =>
-  entities.every(({ offset, length }) => {
+): boolean => {
+  const ranges: { end: number; offset: number }[] = []
+
+  for (const entity of entities) {
+    const candidate: unknown = entity
+    if (candidate === null || typeof candidate !== "object") {
+      return false
+    }
+
+    const { length, offset } = candidate as Partial<TelegramEntityRange>
+    if (typeof offset !== "number" || typeof length !== "number") {
+      return false
+    }
+
     const end = offset + length
 
-    return (
-      Number.isSafeInteger(offset) &&
-      offset >= 0 &&
-      Number.isSafeInteger(length) &&
-      length > 0 &&
-      Number.isSafeInteger(end) &&
-      end <= text.length &&
-      isUtf16CodePointBoundary(text, offset) &&
-      isUtf16CodePointBoundary(text, end)
-    )
-  })
+    if (
+      !Number.isSafeInteger(offset) ||
+      offset < 0 ||
+      !Number.isSafeInteger(length) ||
+      length <= 0 ||
+      !Number.isSafeInteger(end) ||
+      end > text.length ||
+      !isUtf16CodePointBoundary(text, offset) ||
+      !isUtf16CodePointBoundary(text, end)
+    ) {
+      return false
+    }
+
+    ranges.push({ end, offset })
+  }
+
+  ranges.sort(
+    (left, right) => left.offset - right.offset || right.end - left.end,
+  )
+
+  const containingEnds: number[] = []
+  for (const { end, offset } of ranges) {
+    while (containingEnds.length > 0) {
+      const containingEnd = containingEnds.at(-1)
+      if (containingEnd === undefined || offset < containingEnd) {
+        break
+      }
+      containingEnds.pop()
+    }
+
+    const containingEnd = containingEnds.at(-1)
+    if (containingEnd !== undefined && end > containingEnd) {
+      return false
+    }
+    containingEnds.push(end)
+  }
+
+  return true
+}
 
 export const telegramMessageBlockSchema = z
   .strictObject({
-    text: nonBlankTextSchema,
-    entities: z.array(telegramMessageEntitySchema),
+    text: telegramMessageTextSchema,
+    entities: telegramMessageEntitiesSchema,
   })
   .superRefine((block, ctx) => {
     if (!validateTelegramEntityRanges(block.text, block.entities)) {
@@ -1159,7 +1295,7 @@ const telegramOpaqueIdSchema = nonBlankStringSchema.refine(
   },
 )
 
-const telegramLinkPreviewUrlSchema = z.url().refine(
+const telegramLinkPreviewUrlSchema = boundedTelegramUrlSchema.refine(
   (value) => {
     try {
       const protocol = new URL(value).protocol
@@ -1171,20 +1307,72 @@ const telegramLinkPreviewUrlSchema = z.url().refine(
   { message: "Link preview URL must use the http or https protocol" },
 )
 
-export const telegramCaptionOptionsSchema = z
+type TelegramCaptionMediaOptions = {
+  hasSpoiler?: boolean
+  showCaptionAboveMedia?: boolean
+}
+
+type TelegramCaptionHtmlOptions = TelegramCaptionMediaOptions & {
+  html: string
+  text?: never
+  entities?: never
+}
+
+type TelegramCaptionTextOptions = TelegramCaptionMediaOptions & {
+  html?: never
+  text: string
+  entities?: TelegramMessageEntity[]
+}
+
+type TelegramCaptionMediaOnlyOptions = TelegramCaptionMediaOptions & {
+  html?: never
+  text?: never
+  entities?: never
+}
+
+export type TelegramCaptionOptions =
+  | TelegramCaptionHtmlOptions
+  | TelegramCaptionTextOptions
+  | TelegramCaptionMediaOnlyOptions
+
+const telegramCaptionMediaOptionsShape = {
+  hasSpoiler: z.boolean().optional(),
+  showCaptionAboveMedia: z.boolean().optional(),
+}
+
+const telegramCaptionTextOptionsSchema = z
   .strictObject({
-    html: nonBlankTextSchema.optional(),
-    entities: z.array(telegramMessageEntitySchema).optional(),
-    hasSpoiler: z.boolean().optional(),
-    showCaptionAboveMedia: z.boolean().optional(),
+    ...telegramCaptionMediaOptionsShape,
+    html: z.never().optional(),
+    text: telegramCaptionTextSchema,
+    entities: telegramCaptionEntitiesSchema.optional(),
   })
-  .refine(
-    ({ html, entities }) => html === undefined || entities === undefined,
-    { message: "Caption HTML and entities cannot be combined" },
-  )
-export type TelegramCaptionOptions = z.infer<
-  typeof telegramCaptionOptionsSchema
->
+  .superRefine(({ entities, text }, ctx) => {
+    if (entities && !validateTelegramEntityRanges(text, entities)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "Entity ranges must fit and nest within the caption text",
+        path: ["entities"],
+      })
+    }
+  })
+
+export const telegramCaptionOptionsSchema: z.ZodType<TelegramCaptionOptions> =
+  z.union([
+    z.strictObject({
+      ...telegramCaptionMediaOptionsShape,
+      html: telegramCaptionFormattedSourceSchema,
+      text: z.never().optional(),
+      entities: z.never().optional(),
+    }),
+    telegramCaptionTextOptionsSchema,
+    z.strictObject({
+      ...telegramCaptionMediaOptionsShape,
+      html: z.never().optional(),
+      text: z.never().optional(),
+      entities: z.never().optional(),
+    }),
+  ])
 
 export const telegramLinkPreviewOptionsSchema = z
   .strictObject({
@@ -1214,7 +1402,7 @@ export const telegramDraftSequenceSchema = z.strictObject({
 export type TelegramDraftSequence = z.infer<typeof telegramDraftSequenceSchema>
 
 export const telegramButtonAppearanceSchema = z.strictObject({
-  iconCustomEmojiId: telegramOpaqueIdSchema.optional(),
+  iconCustomEmojiId: telegramCustomEmojiIdSchema.optional(),
   style: z.enum(["primary", "success", "danger"]).optional(),
 })
 export type TelegramButtonAppearance = z.infer<
@@ -1223,8 +1411,8 @@ export type TelegramButtonAppearance = z.infer<
 
 export const telegramMessageOptionsSchema = z
   .strictObject({
-    html: nonBlankTextSchema.optional(),
-    entities: z.array(telegramMessageEntitySchema).optional(),
+    html: telegramMessageFormattedSourceSchema.optional(),
+    entities: telegramMessageEntitiesSchema.optional(),
     richMessage: telegramRichMessageSchema.optional(),
     caption: telegramCaptionOptionsSchema.optional(),
     linkPreviewOptions: telegramLinkPreviewOptionsSchema.optional(),

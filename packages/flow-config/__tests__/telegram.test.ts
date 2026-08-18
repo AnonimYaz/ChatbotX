@@ -23,6 +23,10 @@ const RAW_JSON_MAX_DEPTH = 64
 const RAW_JSON_MAX_NODES = 50_000
 const RAW_JSON_MAX_PROPERTIES = 100_000
 const RAW_JSON_MAX_STRING_CODE_POINTS = 1_000_000
+const MESSAGE_TEXT_MAX_UTF16_CODE_UNITS = 4096
+const MESSAGE_MAX_ENTITIES = 4096
+const URL_MAX_LENGTH = 2048
+const realisticCustomEmojiId = "5368324170671202286"
 
 const entityCases = [
   ["mention", {}],
@@ -43,7 +47,7 @@ const entityCases = [
   ["pre", { language: "typescript" }],
   ["text_link", { url: "https://example.com" }],
   ["text_mention", { user: { id: 42, isBot: false, firstName: "User" } }],
-  ["custom_emoji", { customEmojiId: "emoji-1" }],
+  ["custom_emoji", { customEmojiId: realisticCustomEmojiId }],
   ["date_time", { unixTime: 1_700_000_000 }],
 ] as const
 
@@ -126,6 +130,14 @@ const mediaItem = (
   media = "https://example.com/photo.jpg",
 ) => ({ id, media: { type, media } })
 
+const makeBlockEntities = (count: number) =>
+  Array.from({ length: count }, () => ({ ...boldEntity, length: 1 }))
+
+const withCustomArrayPrototype = <Item>(items: Item[]): Item[] => {
+  Object.setPrototypeOf(items, Object.create(Array.prototype))
+  return items
+}
+
 describe("Telegram rich-formatting contracts", () => {
   it("accepts every supported entity type", () => {
     expect(entityCases.map(([type]) => type)).toEqual(
@@ -192,6 +204,29 @@ describe("Telegram rich-formatting contracts", () => {
           url,
         }).success,
         url,
+      ).toBe(false)
+    }
+  })
+
+  it("bounds text-link URLs while preserving http, https, and tg", () => {
+    for (const prefix of [
+      "http://example.com/",
+      "https://example.com/",
+      "tg://resolve/",
+    ]) {
+      const atLimit = `${prefix}${"x".repeat(URL_MAX_LENGTH - prefix.length)}`
+      const entity = { type: "text_link", offset: 0, length: 1 }
+
+      expect(atLimit).toHaveLength(URL_MAX_LENGTH)
+      expect(
+        telegramMessageEntitySchema.safeParse({ ...entity, url: atLimit })
+          .success,
+        prefix,
+      ).toBe(true)
+      expect(
+        telegramMessageEntitySchema.safeParse({ ...entity, url: `${atLimit}x` })
+          .success,
+        prefix,
       ).toBe(false)
     }
   })
@@ -266,6 +301,45 @@ describe("Telegram rich-formatting contracts", () => {
     }
   })
 
+  it("accepts and rejects exact decimal 64-bit custom emoji ID boundaries", () => {
+    for (const customEmojiId of [
+      "1",
+      realisticCustomEmojiId,
+      "9223372036854775807",
+    ]) {
+      expect(
+        telegramMessageEntitySchema.safeParse({
+          type: "custom_emoji",
+          offset: 0,
+          length: 1,
+          customEmojiId,
+        }).success,
+        customEmojiId,
+      ).toBe(true)
+    }
+
+    for (const customEmojiId of [
+      "",
+      "0",
+      "emoji-123",
+      "+1",
+      "-1",
+      ` ${realisticCustomEmojiId}`,
+      `${realisticCustomEmojiId} `,
+      "9223372036854775808",
+    ]) {
+      expect(
+        telegramMessageEntitySchema.safeParse({
+          type: "custom_emoji",
+          offset: 0,
+          length: 1,
+          customEmojiId,
+        }).success,
+        JSON.stringify(customEmojiId),
+      ).toBe(false)
+    }
+  })
+
   it("rejects a URL on bold entities", () => {
     expect(
       telegramMessageEntitySchema.safeParse({
@@ -278,7 +352,7 @@ describe("Telegram rich-formatting contracts", () => {
   it("rejects specialized fields on bold entities", () => {
     for (const fields of [
       { user: { id: 42, isBot: false, firstName: "User" } },
-      { customEmojiId: "emoji-1" },
+      { customEmojiId: realisticCustomEmojiId },
       { unixTime: 1_700_000_000 },
     ]) {
       expect(
@@ -395,6 +469,47 @@ describe("Telegram rich-formatting contracts", () => {
     ).toBe(false)
   })
 
+  it("counts message block text in UTF-16 code units", () => {
+    const atLimit = "😀".repeat(MESSAGE_TEXT_MAX_UTF16_CODE_UNITS / "😀".length)
+
+    expect(
+      telegramMessageBlockSchema.safeParse({ text: atLimit, entities: [] })
+        .success,
+    ).toBe(true)
+    expect(
+      telegramMessageBlockSchema.safeParse({
+        text: `${atLimit}x`,
+        entities: [],
+      }).success,
+    ).toBe(false)
+  })
+
+  it("bounds message block entity arrays", () => {
+    expect(
+      telegramMessageBlockSchema.safeParse({
+        text: "x",
+        entities: makeBlockEntities(MESSAGE_MAX_ENTITIES),
+      }).success,
+    ).toBe(true)
+    expect(
+      telegramMessageBlockSchema.safeParse({
+        text: "x",
+        entities: makeBlockEntities(MESSAGE_MAX_ENTITIES + 1),
+      }).success,
+    ).toBe(false)
+  })
+
+  it("rejects sparse and custom-prototype message block entity arrays", () => {
+    const sparseEntities = new Array(MESSAGE_MAX_ENTITIES)
+    const prototypeEntities = withCustomArrayPrototype(makeBlockEntities(1))
+
+    for (const entities of [sparseEntities, prototypeEntities]) {
+      expect(
+        telegramMessageBlockSchema.safeParse({ text: "x", entities }).success,
+      ).toBe(false)
+    }
+  })
+
   it("preserves leading and trailing spaces in entity strings", () => {
     expect(
       telegramMessageEntitySchema.parse({
@@ -408,19 +523,6 @@ describe("Telegram rich-formatting contracts", () => {
       offset: 0,
       length: 1,
       language: " typescript ",
-    })
-    expect(
-      telegramMessageEntitySchema.parse({
-        type: "custom_emoji",
-        offset: 0,
-        length: 1,
-        customEmojiId: " emoji-1 ",
-      }),
-    ).toEqual({
-      type: "custom_emoji",
-      offset: 0,
-      length: 1,
-      customEmojiId: " emoji-1 ",
     })
     expect(
       telegramMessageEntitySchema.parse({
