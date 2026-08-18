@@ -400,6 +400,35 @@ describe("Telegram RichText formatting primitives", () => {
     ).toBe(false)
   })
 
+  it("reuses the approved Telegram User value constraints for raw text mentions", () => {
+    const mention = (user: Record<string, unknown>) => ({
+      type: "text_mention",
+      text: "User",
+      user,
+    })
+
+    for (const id of [1, 2 ** 52 - 1]) {
+      expect(
+        telegramRichTextSchema.safeParse(
+          mention({ id, is_bot: false, first_name: " User " }),
+        ).success,
+        String(id),
+      ).toBe(true)
+    }
+
+    for (const user of [
+      { id: 0, is_bot: false, first_name: "User" },
+      { id: -1, is_bot: false, first_name: "User" },
+      { id: 2 ** 52, is_bot: false, first_name: "User" },
+      { id: 1, is_bot: false, first_name: "   " },
+      { id: 1, is_bot: false, first_name: "User", username: "   " },
+    ]) {
+      expect(telegramRichTextSchema.safeParse(mention(user)).success).toBe(
+        false,
+      )
+    }
+  })
+
   it("allows and enforces every official object in its documented contexts", () => {
     const contexts = {
       incoming: (text: unknown) => telegramRichTextSchema.safeParse(text),
@@ -2145,6 +2174,135 @@ describe("Telegram Rich Message limits and draft contracts", () => {
     }
 
     expect(telegramRichMessageSchema.parse(value)).toEqual(value)
+  })
+
+  it.each([
+    ["final", telegramRichMessageSchema],
+    ["draft", telegramRichDraftMessageSchema],
+  ] as const)("returns detached canonical RichText in every established %s block slot", (_context, schema) => {
+    const richText = (label: string) => [
+      label,
+      { type: "bold" as const, text: `${label}-nested` },
+    ]
+    const sources = {
+      blockText: richText("block-text"),
+      summary: richText("summary"),
+      credit: richText("credit"),
+      tableCaption: richText("table-caption"),
+      cellText: richText("cell-text"),
+      captionText: richText("caption-text"),
+      captionCredit: richText("caption-credit"),
+    }
+    const nestedBlocks = [
+      {
+        type: "blockquote",
+        text: sources.blockText,
+        credit: sources.credit,
+      },
+    ]
+    const sourceBlocks: Record<string, unknown>[] = [
+      {
+        type: "details",
+        summary: sources.summary,
+        blocks: nestedBlocks,
+      },
+      {
+        type: "table",
+        caption: sources.tableCaption,
+        cells: [[{ text: sources.cellText }]],
+      },
+      {
+        type: "photo",
+        caption: {
+          text: sources.captionText,
+          credit: sources.captionCredit,
+        },
+      },
+    ]
+    const expected = structuredClone({ blocks: sourceBlocks })
+
+    const parsed = schema.parse({ blocks: sourceBlocks }) as {
+      blocks: Record<string, unknown>[]
+    }
+    const parsedDetails = parsed.blocks[0] as {
+      blocks: Record<string, unknown>[]
+      summary: unknown
+    }
+    const parsedQuote = parsedDetails.blocks[0] as {
+      credit: unknown
+      text: unknown
+    }
+    const parsedTable = parsed.blocks[1] as {
+      caption: unknown
+      cells: Array<Array<{ text: unknown }>>
+    }
+    const parsedPhoto = parsed.blocks[2] as {
+      caption: { credit: unknown; text: unknown }
+    }
+
+    expect(parsed.blocks).not.toBe(sourceBlocks)
+    expect(parsedDetails.blocks).not.toBe(nestedBlocks)
+    expect(parsedQuote.text).not.toBe(sources.blockText)
+    expect(parsedDetails.summary).not.toBe(sources.summary)
+    expect(parsedQuote.credit).not.toBe(sources.credit)
+    expect(parsedTable.caption).not.toBe(sources.tableCaption)
+    expect(parsedTable.cells[0]?.[0]?.text).not.toBe(sources.cellText)
+    expect(parsedPhoto.caption.text).not.toBe(sources.captionText)
+    expect(parsedPhoto.caption.credit).not.toBe(sources.captionCredit)
+
+    sourceBlocks.push({ type: "divider" })
+    nestedBlocks.length = 0
+    for (const source of Object.values(sources)) {
+      source[0] = "mutated"
+      ;(source[1] as { text: string }).text = "mutated"
+      source.push("added")
+    }
+
+    expect(parsed).toEqual(expected)
+    for (const value of [
+      parsedQuote.text,
+      parsedDetails.summary,
+      parsedQuote.credit,
+      parsedTable.caption,
+      parsedTable.cells[0]?.[0]?.text,
+      parsedPhoto.caption.text,
+      parsedPhoto.caption.credit,
+    ]) {
+      expect(Object.getPrototypeOf(value)).toBe(Array.prototype)
+      expect(Object.getPrototypeOf((value as unknown[])[1])).toBe(
+        Object.prototype,
+      )
+    }
+  })
+
+  it("keeps accessors and revoked proxies out of nested RichText slots", () => {
+    let accessorReads = 0
+    const text = ["safe"]
+    Object.defineProperty(text, "0", {
+      enumerable: true,
+      get: () => {
+        accessorReads += 1
+        return "unsafe"
+      },
+    })
+
+    for (const schema of [
+      telegramRichMessageSchema,
+      telegramRichDraftMessageSchema,
+    ]) {
+      expect(
+        schema.safeParse({ blocks: [{ type: "paragraph", text }] }).success,
+      ).toBe(false)
+
+      const revoked = Proxy.revocable(["unsafe"], {})
+      revoked.revoke()
+      expect(
+        schema.safeParse({
+          blocks: [{ type: "paragraph", text: revoked.proxy }],
+        }).success,
+      ).toBe(false)
+    }
+    expect(accessorReads).toBe(0)
   })
 
   it("rejects dangerous own property keys in Rich Message JSON", () => {

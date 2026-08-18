@@ -55,6 +55,18 @@ export const validTelegramRichText: readonly TelegramRichText[] = [
   { type: "reference_link", text: "note", reference_name: "footnote-1" },
 ]
 
+// Raw text_mention.user intentionally reuses the approved Telegram User value
+// contract at runtime; its type remains the official snake_case Bot API shape.
+export const approvedUserBoundaryTextMention: TelegramRichText = {
+  type: "text_mention",
+  text: "Boundary user",
+  user: {
+    id: 2 ** 52 - 1,
+    is_bot: false,
+    first_name: "Boundary",
+  },
+}
+
 // @ts-expect-error RichText arrays must be non-empty
 export const emptyTelegramRichText: TelegramRichText = []
 
