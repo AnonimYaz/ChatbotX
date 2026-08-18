@@ -539,7 +539,7 @@ const downloadAndUploadFile = async (
   let consumedBytes = 0
   try {
     const uploader = ctx.uploader
-    if (!uploader) {
+    if (uploader?.supportsAbortSignal !== true) {
       return {
         attachment: null,
         aggregateLimitExceeded: false,
@@ -648,16 +648,13 @@ const downloadAndUploadFile = async (
       bytes = Buffer.concat(chunks, byteLength)
       const originPath = `${ctx.storagePrefix}/${createId()}`
 
-      await waitForTelegramFileWork(
-        uploader.putObject(
-          originPath,
-          bytes,
-          {
-            ACL: "public-read",
-            ContentType: mimeType,
-          },
-          controller.signal,
-        ),
+      await uploader.putObject(
+        originPath,
+        bytes,
+        {
+          ACL: "public-read",
+          ContentType: mimeType,
+        },
         controller.signal,
       )
 

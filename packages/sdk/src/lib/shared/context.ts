@@ -2,6 +2,15 @@ import type { Readable } from "node:stream"
 import type { AuthValue } from "../auth"
 
 export type ContextUploader = {
+  /**
+   * Guarantees that putObject honors AbortSignal during the writable phase.
+   * Public-object implementations must stage privately until that phase is
+   * complete, compensate a promotion that loses the abort race, and settle
+   * only after staging and final-object cleanup have finished. Optional so
+   * legacy uploader integrations remain source-compatible; deadline-bound
+   * attachment flows must require true.
+   */
+  readonly supportsAbortSignal?: true
   putObject(
     newPath: string,
     body: string | Readable | Buffer<ArrayBufferLike>,

@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto"
 import type { Readable } from "node:stream"
 import {
   CopyObjectCommand,
+  type CopyObjectCommandOutput,
   DeleteObjectCommand,
   GetObjectCommand,
   HeadObjectCommand,
@@ -16,6 +18,7 @@ import { keys } from "../keys"
 const env = keys()
 
 export class Uploader {
+  readonly supportsAbortSignal = true
   readonly #client: S3Client
   readonly #bucketName: string
 
@@ -73,16 +76,96 @@ export class Uploader {
     options?: Partial<PutObjectCommandInput>,
     signal?: AbortSignal,
   ) {
-    const command = new PutObjectCommand({
+    if (!(signal && options?.ACL === "public-read")) {
+      const command = new PutObjectCommand({
+        Bucket: this.#bucketName,
+        Key: path,
+        Body: body,
+        ...options,
+      })
+      return signal
+        ? await this.#client.send(command, { abortSignal: signal })
+        : await this.#client.send(command)
+    }
+
+    const stagingPath = `${path}.uploading-${randomUUID()}`
+    const { ACL: publicAcl, ...privateOptions } = options
+    const stagingCommand = new PutObjectCommand({
       Bucket: this.#bucketName,
-      Key: path,
+      Key: stagingPath,
       Body: body,
-      ...options,
+      ...privateOptions,
     })
 
-    return signal
-      ? await this.#client.send(command, { abortSignal: signal })
-      : await this.#client.send(command)
+    let promotionAttempted = false
+    let promotionResult: CopyObjectCommandOutput | undefined
+    let operationError: unknown
+    let operationFailed = false
+
+    try {
+      await this.#client.send(stagingCommand, { abortSignal: signal })
+      signal.throwIfAborted()
+
+      const encodedStagingPath = stagingPath
+        .split("/")
+        .map((segment) => encodeURIComponent(segment))
+        .join("/")
+      const promoteCommand = new CopyObjectCommand({
+        ACL: publicAcl,
+        Bucket: this.#bucketName,
+        CopySource: `${this.#bucketName}/${encodedStagingPath}`,
+        Key: path,
+      })
+
+      promotionAttempted = true
+      promotionResult = await this.#client.send(promoteCommand)
+      signal.throwIfAborted()
+    } catch (error) {
+      operationError = error
+      operationFailed = true
+    }
+
+    const cleanupErrors: unknown[] = []
+    try {
+      await this.#client.send(
+        new DeleteObjectCommand({
+          Bucket: this.#bucketName,
+          Key: stagingPath,
+        }),
+      )
+    } catch (error) {
+      cleanupErrors.push(error)
+    }
+
+    if (!operationFailed && signal.aborted) {
+      operationError = signal.reason
+      operationFailed = true
+    }
+
+    if (promotionAttempted && (operationFailed || cleanupErrors.length > 0)) {
+      try {
+        await this.#client.send(
+          new DeleteObjectCommand({
+            Bucket: this.#bucketName,
+            Key: path,
+          }),
+        )
+      } catch (error) {
+        cleanupErrors.push(error)
+      }
+    }
+
+    const errors = operationFailed
+      ? [operationError, ...cleanupErrors]
+      : cleanupErrors
+    if (errors.length === 1) {
+      throw errors[0]
+    }
+    if (errors.length > 1) {
+      throw new AggregateError(errors, "Public upload cleanup failed")
+    }
+
+    return promotionResult
   }
 
   async getPresignedUpload(filePath: string): Promise<string> {
