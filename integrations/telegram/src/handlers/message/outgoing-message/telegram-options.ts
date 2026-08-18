@@ -2,16 +2,9 @@ import {
   type TelegramMessageOptions,
   telegramMessageOptionsSchema,
 } from "@chatbotx.io/flow-config"
-import { z } from "zod"
 import { TelegramAPIException } from "../../../exception"
 
 type UnknownRecord = Record<string, unknown>
-
-// Reuse the shared strict field schemas while preserving the existing
-// PAYLOAD_INVALID path for structurally valid, conflicting representations.
-const telegramOutgoingOptionsSchema = z.strictObject(
-  telegramMessageOptionsSchema.shape,
-)
 
 export type TelegramMediaKind =
   | "animation"
@@ -99,36 +92,47 @@ export const serializeTelegramObject = (value: UnknownRecord): UnknownRecord =>
 
 export const getTelegramOptions = (
   carrier: unknown,
+  entityText?: string,
 ): TelegramOutgoingOptions | undefined => {
   if (!(isRecord(carrier) && isRecord(carrier.telegram))) {
     return
   }
-  const options = telegramOutgoingOptionsSchema.safeParse(carrier.telegram)
-  return options.success ? options.data : undefined
+  const options = telegramMessageOptionsSchema.safeParse(carrier.telegram)
+  if (!options.success) {
+    return
+  }
+  if (
+    options.data.entities !== undefined &&
+    entityText !== undefined &&
+    !hasValidEntityRanges(entityText, options.data.entities)
+  ) {
+    return
+  }
+  return options.data
 }
 
-const validateEntities = (
+const hasValidEntityRanges = (
   text: string,
   entities: readonly UnknownRecord[],
-): void => {
-  for (const entity of entities) {
+): boolean =>
+  entities.every((entity) => {
     const { length, offset } = entity
-    if (
-      !(Number.isInteger(offset) && Number.isInteger(length)) ||
-      (offset as number) < 0 ||
-      (length as number) <= 0 ||
-      (offset as number) + (length as number) > text.length
-    ) {
-      invalidPayload("Telegram entity offsets do not match the resolved text")
-    }
-  }
-}
+    return (
+      Number.isInteger(offset) &&
+      Number.isInteger(length) &&
+      (offset as number) >= 0 &&
+      (length as number) > 0 &&
+      (offset as number) + (length as number) <= text.length
+    )
+  })
 
 export const serializeTelegramEntities = (
   text: string,
   entities: readonly UnknownRecord[],
 ): UnknownRecord[] => {
-  validateEntities(text, entities)
+  if (!hasValidEntityRanges(text, entities)) {
+    invalidPayload("Telegram entity offsets do not match the resolved text")
+  }
   return entities.map(serializeTelegramObject)
 }
 

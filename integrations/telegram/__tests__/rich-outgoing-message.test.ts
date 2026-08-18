@@ -53,7 +53,9 @@ const canonicalButtons = [
 
 type ManualMessageOverrides = {
   attachments?: Record<string, unknown>[]
+  contact?: Record<string, unknown>
   contentAttributes?: Record<string, unknown>
+  contentType?: string
   quickReplies?: readonly Record<string, unknown>[]
   sendFrom?: "inbox"
   text?: string | null
@@ -63,12 +65,12 @@ const sendManualMessage = (overrides: ManualMessageOverrides = {}) =>
   sendMessage({
     ctx: { auth },
     data: {
-      contact,
+      contact: overrides.contact ?? contact,
       message: {
         id: "message-1",
         workspaceId: "workspace-1",
         conversationId: "conversation-1",
-        contentType: "text",
+        contentType: overrides.contentType ?? "text",
         messageType: "outgoing",
         text: overrides.text === undefined ? "Hello" : overrides.text,
         attachments: overrides.attachments,
@@ -92,6 +94,12 @@ beforeEach(() => {
 })
 
 describe("Telegram rich outgoing manual messages", () => {
+  const expectNoBotApiCalls = () => {
+    for (const mock of Object.values(mocks)) {
+      expect(mock).not.toHaveBeenCalled()
+    }
+  }
+
   test("preserves legacy text, keyboard, attachment payloads, and order when options are absent", async () => {
     const result = await sendManualMessage({
       text: "Legacy payload",
@@ -389,22 +397,82 @@ describe("Telegram rich outgoing manual messages", () => {
     )
   })
 
-  test("rejects mutually exclusive HTML and entities before calling Telegram", async () => {
-    const error = await sendManualMessage({
-      text: "Hello",
-      contentAttributes: {
-        telegram: {
-          html: "<b>Hello</b>",
-          entities: [{ type: "bold", offset: 0, length: 5 }],
+  test.each([
+    [
+      "conflicting HTML and entities",
+      {
+        html: "<b>Hello</b>",
+        entities: [{ type: "bold", offset: 0, length: 5 }],
+      },
+    ],
+    [
+      "stale entities",
+      { entities: [{ type: "bold", offset: 100, length: 3 }] },
+    ],
+    [
+      "an invalid rich representation",
+      { richMessage: { html: "<b>Hello</b>", markdown: "**Hello**" } },
+    ],
+    [
+      "invalid draft bounds",
+      {
+        richMessage: { html: "<b>Hello</b>" },
+        draftSequence: {
+          draftId: 0,
+          intervalMs: 2001,
+          updates: [{ html: "<i>Preparing</i>" }],
         },
       },
-    }).catch((cause: unknown) => cause)
-
-    expect(error).toMatchObject({
-      category: ChannelErrorCategory.PAYLOAD_INVALID,
+    ],
+  ])("falls back to the exact legacy payload for %s", async (_label, telegram) => {
+    const result = await sendManualMessage({
+      text: "Hello",
+      contentAttributes: { telegram },
     })
-    expect(mocks.sendTelegramMessage).not.toHaveBeenCalled()
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Hello",
+      reply_markup: undefined,
+    })
+    expect(mocks.sendTelegramRichMessageDraft).not.toHaveBeenCalled()
     expect(mocks.sendTelegramRichMessage).not.toHaveBeenCalled()
+    expect(result).toEqual({ messageIds: ["101"] })
+  })
+
+  test.each([
+    ["text", { text: "Hello" }],
+    [
+      "rich text",
+      {
+        contentAttributes: {
+          telegram: { richMessage: { html: "<b>Hello</b>" } },
+        },
+      },
+    ],
+    [
+      "attachments including GIF animation",
+      {
+        text: null,
+        attachments: [
+          { fileType: "image", url: "https://example.com/photo.jpg" },
+          { fileType: "gif", url: "https://example.com/animation.gif" },
+        ],
+      },
+    ],
+    ["fallback content", { contentType: "unsupported", text: "Fallback" }],
+  ])("does not call Telegram for manual %s without an authoritative source id", async (_label, shape) => {
+    for (const sourceId of [undefined, "", "   "]) {
+      vi.clearAllMocks()
+      const result = await sendManualMessage({
+        ...shape,
+        contact: { id: "contact-without-chat", sourceId },
+      })
+
+      expect(result).toEqual({ messageIds: [] })
+      expectNoBotApiCalls()
+    }
   })
 
   test("sends bounded rich drafts with one positive id before the final rich message and keeps final markup", async () => {

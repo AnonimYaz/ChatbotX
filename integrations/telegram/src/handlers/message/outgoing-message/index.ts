@@ -113,10 +113,18 @@ export const sendMessage: MessageHandlers<TelegramAuthValue>["sendMessage"] =
       data: { contact, message, quickReplies },
     } = props
 
+    const chatId = contact.sourceId
+    if (typeof chatId !== "string" || chatId.trim().length === 0) {
+      return { messageIds: [] }
+    }
+
     const messageIds: string[] = []
 
     try {
-      const options = getTelegramOptions(message.contentAttributes)
+      const options = getTelegramOptions(
+        message.contentAttributes,
+        message.text ?? "",
+      )
       const buttons = (quickReplies ?? []).map(buildCanonicalInlineButton)
       const replyMarkup = buildKeyboard(buttons, options)
 
@@ -124,7 +132,7 @@ export const sendMessage: MessageHandlers<TelegramAuthValue>["sendMessage"] =
         if (options?.richMessage) {
           const messageId = await sendRichOutput({
             auth: ctx.auth,
-            chatId: contact.sourceId,
+            chatId,
             options,
             replyMarkup,
             includeReplyMarkup: buttons.length > 0,
@@ -134,7 +142,7 @@ export const sendMessage: MessageHandlers<TelegramAuthValue>["sendMessage"] =
           const messageId = await sendTelegramMessage(
             ctx.auth,
             buildTelegramTextPayload({
-              chatId: contact.sourceId,
+              chatId,
               text: message.text ?? "",
               options,
               replyMarkup,
@@ -149,7 +157,7 @@ export const sendMessage: MessageHandlers<TelegramAuthValue>["sendMessage"] =
         ).entries()) {
           const url = attachment.url as string
           const commonPayload = {
-            chatId: contact.sourceId,
+            chatId,
             url,
             options,
             includeCaption: index === 0,
@@ -211,7 +219,7 @@ export const sendMessage: MessageHandlers<TelegramAuthValue>["sendMessage"] =
         const messageId = await sendTelegramMessage(
           ctx.auth,
           buildTelegramTextPayload({
-            chatId: contact.sourceId,
+            chatId,
             text: message.text ?? "not handled yet",
             options,
           }) as Parameters<typeof sendTelegramMessage>[1],
@@ -232,15 +240,20 @@ export const sendFlowStep: MessageHandlers<TelegramAuthValue>["sendFlowStep"] =
   async (props) => {
     const {
       ctx,
-      data: { step },
+      data: { contact, step },
     } = props
+
+    const chatId = contact.sourceId
+    if (typeof chatId !== "string" || chatId.trim().length === 0) {
+      return { messageIds: [] }
+    }
 
     const messageIds: string[] = []
 
     try {
       switch (step.stepType) {
         case stepTypes.enum.sendText: {
-          const options = getTelegramOptions(step)
+          const options = getTelegramOptions(step, step.text)
           if (options?.richMessage) {
             const buttons = [
               ...step.buttons.map((button) =>
@@ -252,7 +265,7 @@ export const sendFlowStep: MessageHandlers<TelegramAuthValue>["sendFlowStep"] =
             ]
             const messageId = await sendRichOutput({
               auth: ctx.auth,
-              chatId: props.data.contact.sourceId,
+              chatId,
               options,
               replyMarkup: buildKeyboard(buttons, options),
               includeReplyMarkup: buttons.length > 0,
@@ -338,7 +351,7 @@ export const sendFlowStep: MessageHandlers<TelegramAuthValue>["sendFlowStep"] =
             const messageId = await sendTelegramAnimation(
               ctx.auth,
               buildTelegramMediaPayload({
-                chatId: props.data.contact.sourceId,
+                chatId,
                 kind: "animation",
                 url: step.url as string,
                 options,

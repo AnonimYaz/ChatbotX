@@ -1,4 +1,3 @@
-import { ChannelErrorCategory } from "@chatbotx.io/sdk"
 import { beforeEach, describe, expect, test, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
@@ -40,11 +39,12 @@ const contact = { id: "contact-1", sourceId: "42" }
 const sendStep = (
   step: Record<string, unknown>,
   quickReplies?: readonly Record<string, unknown>[],
+  contactOverride: Record<string, unknown> = contact,
 ) =>
   sendFlowStep({
     ctx: { auth },
     data: {
-      contact,
+      contact: contactOverride,
       flowId: "flow-1",
       flowVersionId: "flow-version-1",
       step,
@@ -67,6 +67,12 @@ beforeEach(() => {
 })
 
 describe("Telegram rich flow steps", () => {
+  const expectNoBotApiCalls = () => {
+    for (const mock of Object.values(mocks)) {
+      expect(mock).not.toHaveBeenCalled()
+    }
+  }
+
   test("keeps legacy converter payloads deeply equal when Telegram options are absent", () => {
     const baseData = { contact, flowId: "flow-1" }
 
@@ -696,21 +702,144 @@ describe("Telegram rich flow steps", () => {
     expect(result).toEqual({ messageIds: ["207"] })
   })
 
-  test("does not recompute stale entity offsets after variable resolution", async () => {
-    const error = await sendStep({
-      id: "stale-entities",
+  test.each([
+    [
+      "conflicting HTML and entities",
+      {
+        html: "<b>Hi Ada</b>",
+        entities: [{ type: "bold", offset: 0, length: 6 }],
+      },
+    ],
+    [
+      "stale entity offsets after variable resolution",
+      { entities: [{ type: "bold", offset: 100, length: 3 }] },
+    ],
+    [
+      "an invalid rich representation",
+      { richMessage: { html: "<b>Hi Ada</b>", blocks: [] } },
+    ],
+    [
+      "invalid draft bounds",
+      {
+        richMessage: { html: "<b>Hi Ada</b>" },
+        draftSequence: {
+          draftId: 0,
+          intervalMs: 2001,
+          updates: [{ html: "<i>Preparing</i>" }],
+        },
+      },
+    ],
+  ])("falls back to exact legacy flow text for %s", async (_label, telegram) => {
+    const result = await sendStep({
+      id: "malformed-semantic-metadata",
       stepType: "sendText",
       text: "Hi Ada",
       buttons: [],
-      telegram: {
-        entities: [{ type: "bold", offset: 100, length: 3 }],
-      },
-    }).catch((cause: unknown) => cause)
-
-    expect(error).toMatchObject({
-      category: ChannelErrorCategory.PAYLOAD_INVALID,
+      telegram,
     })
-    expect(mocks.sendTelegramMessage).not.toHaveBeenCalled()
+
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledTimes(1)
+    expect(mocks.sendTelegramMessage).toHaveBeenCalledWith(auth, {
+      chat_id: "42",
+      text: "Hi Ada",
+    })
+    expect(mocks.sendTelegramRichMessageDraft).not.toHaveBeenCalled()
     expect(mocks.sendTelegramRichMessage).not.toHaveBeenCalled()
+    expect(result).toEqual({ messageIds: ["201"] })
+  })
+
+  test.each([
+    ["text", { id: "text", stepType: "sendText", text: "Hello", buttons: [] }],
+    [
+      "rich drafts and final",
+      {
+        id: "rich",
+        stepType: "sendText",
+        text: "Fallback",
+        buttons: [],
+        telegram: {
+          richMessage: { html: "<b>Final</b>" },
+          draftSequence: {
+            draftId: 1,
+            intervalMs: 0,
+            updates: [{ html: "<i>Draft</i>" }],
+          },
+        },
+      },
+    ],
+    [
+      "image attachment",
+      {
+        id: "image",
+        stepType: "sendImage",
+        url: "https://example.com/image.jpg",
+        buttons: [],
+      },
+    ],
+    [
+      "video attachment",
+      {
+        id: "video",
+        stepType: "sendVideo",
+        url: "https://example.com/video.mp4",
+        buttons: [],
+      },
+    ],
+    [
+      "audio attachment",
+      {
+        id: "audio",
+        stepType: "sendAudio",
+        url: "https://example.com/audio.mp3",
+        buttons: [],
+      },
+    ],
+    [
+      "file attachment",
+      {
+        id: "file",
+        stepType: "sendFile",
+        url: "https://example.com/file.pdf",
+        buttons: [],
+      },
+    ],
+    [
+      "direct GIF animation",
+      {
+        id: "gif",
+        stepType: "sendGif",
+        url: "https://example.com/animation.gif",
+      },
+    ],
+    [
+      "quick reply",
+      {
+        id: "quick",
+        stepType: "sendQuickReply",
+        message: "Choose",
+        buttons: [],
+      },
+    ],
+    [
+      "carousel",
+      {
+        id: "carousel",
+        stepType: "sendCarousel",
+        cards: [
+          { id: "card", stepType: "sendCard", title: "Card", buttons: [] },
+        ],
+      },
+    ],
+  ])("does not call Telegram for flow %s without an authoritative source id", async (_label, step) => {
+    for (const sourceId of [undefined, "", "   "]) {
+      vi.clearAllMocks()
+      const result = await sendStep(step, undefined, {
+        id: "contact-without-chat",
+        sourceId,
+      })
+
+      expect(result).toEqual({ messageIds: [] })
+      expectNoBotApiCalls()
+    }
   })
 })

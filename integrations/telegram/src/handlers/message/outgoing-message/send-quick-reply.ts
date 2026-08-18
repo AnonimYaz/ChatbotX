@@ -32,7 +32,7 @@ export function* convertFlowStepQuickReply(
   const buttons = step.buttons.map((button) =>
     buildInlineButton({ flowId: props.data.flowId, button }),
   )
-  const options = getTelegramOptions(step)
+  const options = getTelegramOptions(step, step.message)
   const replyMarkup =
     options?.keyboardMode === "reply"
       ? buildReplyKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)

@@ -30,7 +30,7 @@ export function* convertFlowStepText(
     ),
     ...(props.data.quickReplies ?? []).map(buildCanonicalInlineButton),
   ]
-  const options = getTelegramOptions(step)
+  const options = getTelegramOptions(step, step.text)
   const replyMarkup =
     options?.keyboardMode === "reply"
       ? buildReplyKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)

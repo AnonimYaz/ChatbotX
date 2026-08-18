@@ -44,7 +44,7 @@ export function* convertFlowStepCarousel(
             buildInlineButton({ flowId: props.data.flowId, button }),
           )
         : []
-    const options = getTelegramOptions(card)
+    const options = getTelegramOptions(card, text)
     let replyMarkup:
       | ReturnType<typeof buildInlineKeyboardFromButtons>
       | ReturnType<typeof buildReplyKeyboardFromButtons>
