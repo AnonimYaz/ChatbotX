@@ -57,7 +57,9 @@ export const readBoundedRequestBody = async (
     offset += chunk.byteLength
   }
 
-  return new Request(request, {
+  return new Request(request.url, {
     body,
+    headers: request.headers,
+    method: request.method,
   })
 }
