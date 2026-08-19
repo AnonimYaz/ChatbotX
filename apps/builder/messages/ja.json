@@ -2909,6 +2909,11 @@
     "deleteNodeError": "ブロックを削除できませんでした。もう一度お試しください。",
     "redoHistoryCleared": "やり直し履歴を消去しました",
     "historyDepth": "（{count}）",
+    "telegram": {
+      "hideSpoiler": "Hide spoiler",
+      "revealSpoiler": "Reveal spoiler",
+      "unsupportedRichContent": "This Telegram rich content cannot be displayed safely."
+    },
     "none": "なし"
   },
   "instagram": {

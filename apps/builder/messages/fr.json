@@ -2925,6 +2925,11 @@
     "deleteNodeError": "Impossible de supprimer le bloc. Veuillez réessayer.",
     "redoHistoryCleared": "Historique de rétablissement effacé",
     "historyDepth": "({count})",
+    "telegram": {
+      "hideSpoiler": "Hide spoiler",
+      "revealSpoiler": "Reveal spoiler",
+      "unsupportedRichContent": "This Telegram rich content cannot be displayed safely."
+    },
     "none": "Aucun"
   },
   "instagram": {

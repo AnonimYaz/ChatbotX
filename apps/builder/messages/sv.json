@@ -3426,6 +3426,11 @@
     "viewMessage": "Visa meddelande",
     "viewPost": "Visa inlägg",
     "warning": "Varning!",
+    "telegram": {
+      "hideSpoiler": "Hide spoiler",
+      "revealSpoiler": "Reveal spoiler",
+      "unsupportedRichContent": "This Telegram rich content cannot be displayed safely."
+    },
     "none": "Ingen"
   },
   "messenger": {

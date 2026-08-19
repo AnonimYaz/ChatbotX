@@ -2925,6 +2925,11 @@
     "deleteNodeError": "Blok tidak dapat dihapus. Silakan coba lagi.",
     "redoHistoryCleared": "Riwayat pengulangan dihapus",
     "historyDepth": "({count})",
+    "telegram": {
+      "hideSpoiler": "Hide spoiler",
+      "revealSpoiler": "Reveal spoiler",
+      "unsupportedRichContent": "This Telegram rich content cannot be displayed safely."
+    },
     "none": "Tidak ada"
   },
   "instagram": {

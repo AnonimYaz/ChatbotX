@@ -44,6 +44,19 @@ import { useAttachmentUrl } from "@/features/attachments/utils"
 import type { MessageResourceWithRelations } from "../schema/resource"
 import { MessageActions, MessageActionsEditor } from "./message-actions"
 import { MessageBubble } from "./message-bubble"
+import {
+  parseTelegramEntityText,
+  TelegramEntityText,
+} from "./telegram-entity-text"
+import {
+  parseTelegramHtml,
+  type TelegramHtmlNode,
+  TelegramHtmlText,
+} from "./telegram-html-text"
+import {
+  parseTelegramRichBlocks,
+  TelegramRichBlocks,
+} from "./telegram-rich-blocks"
 
 type MessageItemProps = {
   message: MessageResourceWithRelations
@@ -71,6 +84,170 @@ type MessageItemProps = {
   }) => void
   onPostback?: (button: MessageButtonTemplate) => void
   onReply?: (comment: { commentId: string; text: string }) => void
+}
+
+type TelegramMessageRendering = {
+  blocks?: readonly unknown[]
+  entities?: readonly unknown[]
+  html?: readonly TelegramHtmlNode[]
+}
+
+const getOwnRecord = (value: unknown): Record<string, unknown> | undefined => {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return
+  }
+  try {
+    if (Object.getPrototypeOf(value) !== Object.prototype) {
+      return
+    }
+  } catch {
+    return
+  }
+  return value as Record<string, unknown>
+}
+
+const getOwnDataValue = (value: unknown, key: string): unknown | undefined => {
+  const record = getOwnRecord(value)
+  if (!record) {
+    return
+  }
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(record, key)
+    return descriptor?.enumerable && "value" in descriptor
+      ? descriptor.value
+      : undefined
+  } catch {
+    return
+  }
+}
+
+const getTelegramMessageRendering = (
+  contentAttributes: unknown,
+  text: string | null,
+): TelegramMessageRendering => {
+  const telegram = getOwnDataValue(contentAttributes, "telegram")
+  if (!getOwnRecord(telegram)) {
+    return {}
+  }
+
+  const directHtml = getOwnDataValue(telegram, "html")
+  const directEntities = getOwnDataValue(telegram, "entities")
+  const richMessage = getOwnDataValue(telegram, "richMessage")
+  const rootRepresentationCount = [
+    directHtml,
+    directEntities,
+    richMessage,
+  ].filter((value) => value !== undefined).length
+  if (rootRepresentationCount > 1) {
+    return {}
+  }
+  if (directHtml !== undefined) {
+    return { html: parseTelegramHtml(directHtml) }
+  }
+  if (directEntities !== undefined) {
+    return {
+      entities:
+        typeof text === "string" && Array.isArray(directEntities)
+          ? parseTelegramEntityText(text, directEntities)
+          : undefined,
+    }
+  }
+  if (richMessage !== undefined) {
+    if (!getOwnRecord(richMessage)) {
+      return {}
+    }
+    const blocks = getOwnDataValue(richMessage, "blocks")
+    const richHtml = getOwnDataValue(richMessage, "html")
+    const markdown = getOwnDataValue(richMessage, "markdown")
+    const richRepresentationCount = [blocks, richHtml, markdown].filter(
+      (value) => value !== undefined,
+    ).length
+    if (richRepresentationCount !== 1) {
+      return {}
+    }
+    return {
+      blocks: Array.isArray(blocks)
+        ? parseTelegramRichBlocks(blocks)
+        : undefined,
+      html: richHtml === undefined ? undefined : parseTelegramHtml(richHtml),
+    }
+  }
+
+  const caption = getOwnDataValue(telegram, "caption")
+  if (!getOwnRecord(caption)) {
+    return {}
+  }
+  const captionHtml = getOwnDataValue(caption, "html")
+  const captionEntities = getOwnDataValue(caption, "entities")
+  if (captionHtml !== undefined && captionEntities !== undefined) {
+    return {}
+  }
+  if (captionHtml !== undefined) {
+    return { html: parseTelegramHtml(captionHtml) }
+  }
+  const captionText = getOwnDataValue(caption, "text")
+  return {
+    entities:
+      typeof text === "string" &&
+      captionText === text &&
+      Array.isArray(captionEntities)
+        ? parseTelegramEntityText(text, captionEntities)
+        : undefined,
+  }
+}
+
+const MessageTextContent = (props: {
+  deletedLabel: string
+  hiddenLabel?: string
+  isDeleted: boolean
+  isHidden?: boolean
+  rendering: TelegramMessageRendering
+  text: string | null
+}) => {
+  const { deletedLabel, hiddenLabel, isDeleted, isHidden, rendering, text } =
+    props
+  if (isDeleted || isHidden) {
+    return (
+      <pre className="wrap-break-word whitespace-pre-line font-sans">
+        <span className="text-xs italic">
+          {isDeleted ? deletedLabel : hiddenLabel}
+        </span>
+      </pre>
+    )
+  }
+  if (rendering.blocks) {
+    return (
+      <div className="wrap-break-word space-y-1" data-telegram-rich-blocks>
+        <TelegramRichBlocks blocks={rendering.blocks} />
+      </div>
+    )
+  }
+  if (rendering.html) {
+    return (
+      <div
+        className="wrap-break-word whitespace-pre-line font-sans"
+        data-telegram-html-text
+      >
+        <TelegramHtmlText nodes={rendering.html} />
+      </div>
+    )
+  }
+  if (typeof text !== "string") {
+    return null
+  }
+  if (rendering.entities) {
+    return (
+      <div
+        className="wrap-break-word whitespace-pre-line font-sans"
+        data-telegram-entity-text
+      >
+        <TelegramEntityText entities={rendering.entities} text={text} />
+      </div>
+    )
+  }
+  return (
+    <pre className="wrap-break-word whitespace-pre-line font-sans">{text}</pre>
+  )
 }
 
 export const MessageItem = (props: MessageItemProps) => {
@@ -116,6 +293,10 @@ export const MessageItem = (props: MessageItemProps) => {
   const isHidden = attributes?.hidden === true
   const hasAttachments = !!message.attachments?.length
   const storyReply = getStoryReplyEntity(message.contentAttributes)
+  const telegramRendering = getTelegramMessageRendering(
+    message.contentAttributes,
+    message.text,
+  )
 
   return (
     <MessageBubble
@@ -145,16 +326,18 @@ export const MessageItem = (props: MessageItemProps) => {
               )}
             >
               {!isEditing &&
-                (isDeleted || (message.text && message.text.length > 0)) && (
-                  <pre className="wrap-break-word whitespace-pre-line font-sans">
-                    <CommentText
-                      deletedLabel={t("messageDeleted")}
-                      hiddenLabel={t("commentHidden")}
-                      isDeleted={isDeleted}
-                      isHidden={isHidden}
-                      text={message.text}
-                    />
-                  </pre>
+                (isDeleted ||
+                  (message.text && message.text.length > 0) ||
+                  telegramRendering.blocks ||
+                  telegramRendering.html) && (
+                  <MessageTextContent
+                    deletedLabel={t("messageDeleted")}
+                    hiddenLabel={t("commentHidden")}
+                    isDeleted={isDeleted}
+                    isHidden={isHidden}
+                    rendering={telegramRendering}
+                    text={message.text}
+                  />
                 )}
               {!(isEditing || isDeleted) && hasAttachments && (
                 <RenderAttachments message={message} />
@@ -175,7 +358,10 @@ export const MessageItem = (props: MessageItemProps) => {
           )
         ) : (
           <>
-            {(isDeleted || (message.text && message.text.length > 0)) && (
+            {(isDeleted ||
+              (message.text && message.text.length > 0) ||
+              telegramRendering.blocks ||
+              telegramRendering.html) && (
               <div
                 className={cn(
                   "text-sm",
@@ -183,15 +369,12 @@ export const MessageItem = (props: MessageItemProps) => {
                   isDeleted && "opacity-50",
                 )}
               >
-                <pre className="wrap-break-word whitespace-pre-line font-sans">
-                  {isDeleted ? (
-                    <span className="text-xs italic">
-                      {t("messageDeleted")}
-                    </span>
-                  ) : (
-                    message.text
-                  )}
-                </pre>
+                <MessageTextContent
+                  deletedLabel={t("messageDeleted")}
+                  isDeleted={isDeleted}
+                  rendering={telegramRendering}
+                  text={message.text}
+                />
               </div>
             )}
             {!isDeleted && hasAttachments && (
@@ -264,23 +447,6 @@ export const MessageItem = (props: MessageItemProps) => {
       </div>
     </MessageBubble>
   )
-}
-
-const CommentText = (props: {
-  deletedLabel: string
-  hiddenLabel: string
-  isDeleted: boolean
-  isHidden: boolean
-  text: string | null
-}) => {
-  const { deletedLabel, hiddenLabel, isDeleted, isHidden, text } = props
-  if (isDeleted) {
-    return <span className="text-xs italic">{deletedLabel}</span>
-  }
-  if (isHidden) {
-    return <span className="text-xs italic">{hiddenLabel}</span>
-  }
-  return text
 }
 
 const RenderAttachments = (props: {
