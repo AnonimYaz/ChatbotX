@@ -500,23 +500,19 @@ const assertSafeLinkTarget = (value: unknown): string => {
 const assertLocalizedTime = (
   properties: DataProperties,
   label: string,
-): { format: string; unix: number } => {
-  assertExactProperties(
-    properties,
-    ["format", "unix"],
-    ["format", "unix"],
-    label,
-  )
+): { format?: string; unix: number } => {
+  assertExactProperties(properties, ["format", "unix"], ["unix"], label)
   const format = properties.get("format")
   const unix = properties.get("unix")
   if (typeof format === "string") {
     assertWellFormedUtf16(format, "Localized time format")
   }
   if (
-    typeof format !== "string" ||
-    format.length === 0 ||
-    format.length > 3 ||
-    !TELEGRAM_TIME_FORMAT.test(format)
+    format !== undefined &&
+    (typeof format !== "string" ||
+      format.length === 0 ||
+      format.length > 3 ||
+      !TELEGRAM_TIME_FORMAT.test(format))
   ) {
     throw new TypeError("Localized time format is invalid")
   }
@@ -654,7 +650,10 @@ const parseMark = (value: unknown, state: SerializationState): ParsedMark => {
       return {
         closeTag: "</tg-time>",
         kind: "other",
-        openTag: `<tg-time unix="${unix}" format="${format}">`,
+        openTag:
+          format === undefined
+            ? `<tg-time unix="${unix}">`
+            : `<tg-time unix="${unix}" format="${format}">`,
       }
     }
     default:
@@ -780,7 +779,7 @@ const serializeLocalizedTimeNode = (
   assertExactProperties(
     attrs,
     ["fallback", "format", "unix"],
-    ["fallback", "format", "unix"],
+    ["fallback", "unix"],
     "Localized time node attrs",
   )
   const fallback = requiredString(
@@ -788,16 +787,19 @@ const serializeLocalizedTimeNode = (
     "fallback",
     "Localized time node attrs",
   )
-  const timeProperties = new Map<string, unknown>([
-    ["format", attrs.get("format")],
-    ["unix", attrs.get("unix")],
-  ])
+  const timeProperties = new Map<string, unknown>([["unix", attrs.get("unix")]])
+  if (attrs.has("format")) {
+    timeProperties.set("format", attrs.get("format"))
+  }
   const { format, unix } = assertLocalizedTime(
     timeProperties,
     "Localized time node attrs",
   )
   addTextWork(fallback, state)
-  const openTag = `<tg-time unix="${unix}" format="${format}">`
+  const openTag =
+    format === undefined
+      ? `<tg-time unix="${unix}">`
+      : `<tg-time unix="${unix}" format="${format}">`
   const closeTag = "</tg-time>"
   assertOutputCodeUnits(
     openTag.length + escapedHtmlTextCodeUnits(fallback) + closeTag.length,

@@ -40,7 +40,7 @@ const DATE_TIME_FORMAT_PATTERN = /^[A-Za-z0-9_:+,./ -]{1,64}$/
 const UNIX_TIME_PATTERN = /^\d{1,16}$/
 const CLOSING_TAG_PATTERN = /^\/([a-z-]+)$/
 const OPENING_TAG_PATTERN = /^([a-z-]+)(?:\s+([\s\S]+))?$/
-const HTML_ENTITY_PATTERN = /&(#\d+|#x[\dA-Fa-f]+|amp|apos|gt|lt|quot);/g
+const HTML_ENTITY_PATTERN = /&(#\d+|#x[\dA-Fa-f]+|amp|gt|lt|quot);/g
 const ATTRIBUTE_PATTERN = /^([a-z-]+)(?:=(['"])([\s\S]*?)\2)?(?:\s+|$)/
 
 const decodeHtmlText = (value: string): string | undefined => {
@@ -51,8 +51,7 @@ const decodeHtmlText = (value: string): string | undefined => {
       switch (entity) {
         case "amp":
           return "&"
-        case "apos":
-          return "'"
+
         case "gt":
           return ">"
         case "lt":
@@ -83,7 +82,9 @@ const decodeHtmlText = (value: string): string | undefined => {
     return
   }
   const withoutEncodedEntities = value.replace(HTML_ENTITY_PATTERN, "")
-  return withoutEncodedEntities.includes("&") ? undefined : decoded
+  return withoutEncodedEntities.includes("&") || value.includes(">")
+    ? undefined
+    : decoded
 }
 
 const parseAttributes = (
@@ -191,11 +192,16 @@ const parseOpeningElement = (
           ? Number(rawUnixTime)
           : Number.NaN
       const instant = new Date(unixTime * 1000)
-      return hasOnlyAttributes(attributes, ["unix", "format"]) &&
+      const hasValidAttributes =
+        attributes.has("unix") &&
+        (attributes.size === 1 ||
+          (attributes.size === 2 && attributes.has("format")))
+      return hasValidAttributes &&
         Number.isSafeInteger(unixTime) &&
         !Number.isNaN(instant.getTime()) &&
-        typeof dateTimeFormat === "string" &&
-        DATE_TIME_FORMAT_PATTERN.test(dateTimeFormat)
+        (dateTimeFormat === undefined ||
+          (typeof dateTimeFormat === "string" &&
+            DATE_TIME_FORMAT_PATTERN.test(dateTimeFormat)))
         ? { children: [], dateTimeFormat, tag: "time", unixTime }
         : undefined
     }
@@ -298,6 +304,9 @@ export const parseTelegramHtml = (
     const element = parseOpeningElement(opening[1], opening[2] ?? "")
     if (
       !element ||
+      (element.tag === "code" &&
+        element.language !== undefined &&
+        stack.at(-1)?.tag !== "pre") ||
       stack.length >= MAX_TELEGRAM_HTML_DEPTH ||
       nodes >= MAX_TELEGRAM_HTML_NODES
     ) {

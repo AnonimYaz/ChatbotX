@@ -1,5 +1,6 @@
 import { automatedResponseService } from "@chatbotx.io/automated-response"
 import { and, db, eq } from "@chatbotx.io/database/client"
+import type { FlowVersionForExecution } from "@chatbotx.io/database/repositories"
 import {
   createMessageRepository,
   getFlowStepTelegramMetadataEnvelope,
@@ -8,7 +9,6 @@ import { contactsOnBroadcastsModel } from "@chatbotx.io/database/schema"
 import type {
   ContactInboxModel,
   ConversationModel,
-  FlowVersionModel,
 } from "@chatbotx.io/database/types"
 import { emit } from "@chatbotx.io/event-bus"
 import { webhookChannelOrigin } from "@chatbotx.io/events/context"
@@ -20,7 +20,6 @@ import {
   decodeButtonPayload,
   type EdgeSchema,
   type FlowActionTargetType,
-  type FlowNode,
   flowActionTargetTypes,
   flowEventTypeSchema,
   isQuickReplyCarrierStep,
@@ -100,7 +99,7 @@ export { seekConnectedNode, sendFlow } from "./flow-utils"
 type ExecuteStepsAndQuickRepliesProps = {
   conversation: ConversationModel
   contactInbox: ContactInboxModel
-  flowVersion: FlowVersionModel
+  flowVersion: FlowVersionForExecution
   useLatestFlowVersion: boolean
   details: {
     beforeStep?: BaseStepSchema | null
@@ -161,7 +160,7 @@ export const runFlowNode = async (props: IntegrationJobRunFlowNode["data"]) => {
     workspaceId: conversation.workspaceId,
   })
 
-  const nodes = flowVersion.nodes as unknown as FlowNode[]
+  const nodes = flowVersion.nodes
 
   // A re-dispatched job continuing a button/quickReply's own multi-step chain
   // (executeMultipleStepsGenerator's one-step-per-job loop) carries its target
@@ -445,7 +444,7 @@ export async function runStepsAndQuickReplies(
     return
   }
 
-  const nextNode = (flowVersion.nodes as unknown as FlowNode[]).find(
+  const nextNode = flowVersion.nodes.find(
     (node) => node.id === relatedEdge.target,
   )
   if (nextNode) {
@@ -775,7 +774,7 @@ async function runFlowAction(
   // does: a thrown job would only retry and dead-letter, and the tap is already
   // in the past. Anything that is not a resolution failure still propagates so
   // the job can retry.
-  let flowVersion: FlowVersionModel
+  let flowVersion: FlowVersionForExecution
   try {
     const resolved = await detectFlowVersion({
       flowId: parsedAction.flowId,
@@ -799,7 +798,7 @@ async function runFlowAction(
     throw error
   }
 
-  const nodes = flowVersion.nodes as unknown as FlowNode[]
+  const nodes = flowVersion.nodes
 
   // The channel cannot say whether the tap was a step button or a node quick
   // reply, so the flow decides — and drives the target type from here on.

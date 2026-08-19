@@ -1,5 +1,8 @@
 import { findOrFail } from "@chatbotx.io/database/client"
-import { loadFlowVersionForExecution } from "@chatbotx.io/database/repositories"
+import {
+  type FlowVersionForExecution,
+  loadFlowVersionForExecution,
+} from "@chatbotx.io/database/repositories"
 import {
   contactInboxModel,
   conversationModel,
@@ -7,7 +10,6 @@ import {
 import type {
   ContactInboxModel,
   ConversationModel,
-  FlowVersionModel,
 } from "@chatbotx.io/database/types"
 import { SdkException } from "@chatbotx.io/sdk"
 
@@ -52,7 +54,7 @@ export async function detectFlowVersion(props: {
   flowVersionId?: string
   workspaceId: string
 }): Promise<{
-  flowVersion: FlowVersionModel
+  flowVersion: FlowVersionForExecution
   useLatestFlowVersion: boolean
 }> {
   const { flowVersion, useLatestFlowVersion } =

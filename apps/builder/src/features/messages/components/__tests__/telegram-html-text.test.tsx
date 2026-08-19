@@ -75,6 +75,14 @@ describe("TelegramHtmlText", () => {
     expect(element.querySelector("script")).toBeNull()
   })
 
+  test("accepts localized times without an explicit display format", () => {
+    const nodes = parseTelegramHtml(
+      '<tg-time unix="1788585600">September 2026</tg-time>',
+    )
+
+    expect(nodes).toBeDefined()
+  })
+
   test("rejects malformed, unknown, credential-bearing, and executable markup", () => {
     for (const source of [
       "<b>missing close",
@@ -83,6 +91,9 @@ describe("TelegramHtmlText", () => {
       '<a href="javascript:alert(1)">text</a>',
       '<a href="https://user:password@example.com">text</a>',
       '<tg-time unix="9007199254740991" format="yyyy">far</tg-time>',
+      '<code class="language-ts">standalone language</code>',
+      "unsupported &apos; entity",
+      "raw > delimiter",
       "raw & ampersand",
       "<b><i>cross</b></i>",
     ]) {

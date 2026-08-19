@@ -172,6 +172,20 @@ describe("TelegramRichTextEditor", () => {
     expect(container.textContent).toContain("hidden")
   })
 
+  test("hydrates localized-time HTML that uses Telegram's default format", async () => {
+    const onChange = vi.fn()
+    const source = '<tg-time unix="1788585600">soon</tg-time>'
+
+    await render(
+      <TelegramRichTextEditor initialContent={source} onChange={onChange} />,
+    )
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toMatchObject({
+      html: source,
+      plainText: "soon",
+    })
+  })
+
   test("hydrates expandable blockquotes from canonical HTML", async () => {
     const onChange = vi.fn()
 

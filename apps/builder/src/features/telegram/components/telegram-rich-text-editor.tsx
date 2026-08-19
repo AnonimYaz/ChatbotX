@@ -155,7 +155,15 @@ const LocalizedTime = Node.create({
   selectable: true,
   addAttributes: () => ({
     fallback: { parseHTML: (element) => element.textContent ?? "" },
-    format: { parseHTML: (element) => element.getAttribute("format") },
+    format: {
+      default: undefined,
+      parseHTML: (element) =>
+        telegramAttribute(
+          element,
+          "format",
+          "data-telegram-localized-format",
+        ) ?? undefined,
+    },
     unix: {
       parseHTML: (element) => {
         const value = telegramAttribute(
@@ -168,13 +176,16 @@ const LocalizedTime = Node.create({
     },
   }),
   parseHTML: () => [
-    { tag: "tg-time[unix][format]" },
+    { tag: "tg-time[unix]" },
     { tag: "span[data-telegram-localized-time]" },
   ],
   renderHTML: ({ node }) => [
     "span",
     {
       "data-telegram-localized-time": String(node.attrs.unix),
+      ...(node.attrs.format
+        ? { "data-telegram-localized-format": String(node.attrs.format) }
+        : {}),
       contenteditable: "false",
     },
     String(node.attrs.fallback),

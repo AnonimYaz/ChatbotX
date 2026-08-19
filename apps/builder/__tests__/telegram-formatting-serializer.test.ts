@@ -206,6 +206,21 @@ describe("serializeFormattedText", () => {
     })
   })
 
+  test("serializes the default localized-time format when it is omitted", () => {
+    const document = documentWith([
+      paragraphWith([
+        textWith("22:45 tomorrow", [
+          { type: "localizedTime", attrs: { unix: 1_647_531_900 } },
+        ]),
+      ]),
+    ])
+
+    expect(serializeFormattedText(document)).toEqual({
+      html: '<tg-time unix="1647531900">22:45 tomorrow</tg-time>',
+      plainText: "22:45 tomorrow",
+    })
+  })
+
   test("supports safe leaf nodes without interpolating their fallback text", () => {
     const document = documentWith([
       paragraphWith([
