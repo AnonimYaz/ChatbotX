@@ -408,10 +408,10 @@
       "description": "Telegram kişilerinize toplu gönderim yapmak istiyorsanız bu mesaj türünü kullanın."
     },
     "telegramFormatting": {
-      "title": "Telegram formatting is configured in the selected flow",
-      "sendNow": "Messages sent now preserve the selected flow's Telegram formatting, rich blocks, captions, and button appearance.",
-      "scheduled": "Scheduled delivery preserves the selected flow version's Telegram formatting when the broadcast runs.",
-      "compatibility": "Advanced effects, custom emoji, and styled buttons still depend on the recipient's Telegram client and bot or channel eligibility."
+      "title": "Telegram biçimlendirmesi seçilen akışta yapılandırılır",
+      "sendNow": "Şimdi gönderilen mesajlar, seçilen akışın Telegram biçimlendirmesini, zengin bloklarını, açıklamalarını ve düğme görünümünü korur.",
+      "scheduled": "Zamanlanmış teslimat, yayın çalıştığında seçilen akış sürümünün Telegram biçimlendirmesini korur.",
+      "compatibility": "Mesaj efektleri yalnızca özel sohbetlerde kullanılabilir. Özel emojiler ve düğme simgeleri bot sahibi/Fragment uygunluğu gerektirir; desteklenmeyen sunumlarda Telegram’ın varsayılan görünümü kullanılabilir."
     },
     "tiktokActiveContacts": {
       "title": "TikTok",
@@ -2926,9 +2926,9 @@
     "redoHistoryCleared": "Yinele geçmişi temizlendi",
     "historyDepth": "({count})",
     "telegram": {
-      "hideSpoiler": "Hide spoiler",
-      "revealSpoiler": "Reveal spoiler",
-      "unsupportedRichContent": "This Telegram rich content cannot be displayed safely."
+      "hideSpoiler": "Spoileri gizle",
+      "revealSpoiler": "Spoileri göster",
+      "unsupportedRichContent": "Bu Telegram zengin içeriği güvenli biçimde görüntülenemiyor."
     },
     "none": "Yok"
   },
@@ -3526,144 +3526,146 @@
     }
   },
   "telegramMessageOptions": {
-    "title": "Telegram formatting",
-    "description": "Add native Telegram formatting and delivery options while keeping a plain-text fallback.",
-    "toggle": "Enable Telegram formatting",
+    "title": "Telegram biçimlendirmesi",
+    "description": "Düz metin yedeğini korurken Telegram’a özgü biçimlendirme ve teslimat seçenekleri ekleyin.",
+    "toggle": "Telegram biçimlendirmesini etkinleştir",
     "mode": {
-      "group": "Telegram message format",
-      "conventional": "Formatted message",
-      "advanced": "Advanced Rich Message"
+      "group": "Telegram mesaj biçimi",
+      "conventional": "Biçimlendirilmiş mesaj",
+      "advanced": "Gelişmiş zengin mesaj"
     },
     "body": {
-      "placeholder": "Write the formatted Telegram message"
+      "placeholder": "Biçimlendirilmiş Telegram mesajını yazın"
     },
     "buttonAppearance": {
-      "title": "Telegram button appearance",
-      "description": "Button styles and custom emoji require a compatible Telegram client and an eligible bot or channel.",
-      "style": "Button style",
-      "default": "Telegram default",
-      "customEmojiId": "Custom emoji ID",
+      "title": "Telegram düğme görünümü",
+      "description": "Düğme stilleri uyumlu Telegram istemcilerinde gösterilir. Özel emoji simgeleri aşağıdaki bot sahibi/Fragment uygunluk kurallarına tabidir.",
+      "style": "Düğme stili",
+      "default": "Telegram varsayılanı",
+      "customEmojiId": "Özel emoji kimliği",
       "styles": {
-        "primary": "Primary",
-        "success": "Success",
-        "danger": "Danger"
+        "primary": "Birincil",
+        "success": "Başarılı",
+        "danger": "Tehlike"
       }
     },
     "preview": {
-      "title": "Link preview",
-      "url": "Preview URL",
+      "title": "Bağlantı önizlemesi",
+      "url": "Önizleme URL’si",
       "size": {
-        "large": "Prefer large media"
+        "large": "Büyük medyayı tercih et"
       },
-      "above": "Show preview above text",
-      "disabled": "Disable link preview"
+      "above": "Önizlemeyi metnin üzerinde göster",
+      "disabled": "Bağlantı önizlemesini devre dışı bırak"
     },
     "effect": {
-      "label": "Message effect ID"
+      "label": "Mesaj efekti kimliği"
     },
     "delivery": {
-      "title": "Delivery",
-      "silent": "Send silently",
-      "protected": "Protect message content"
+      "title": "Teslimat",
+      "silent": "Sessiz gönder",
+      "protected": "Mesaj içeriğini koru"
     },
     "caption": {
-      "title": "Attachment caption",
-      "placeholder": "Write the formatted caption",
-      "spoiler": "Hide media behind a spoiler",
-      "above": "Show caption above media"
+      "title": "Ek açıklaması",
+      "placeholder": "Biçimlendirilmiş açıklamayı yazın",
+      "spoiler": "Medyayı spoiler arkasında gizle",
+      "above": "Açıklamayı medyanın üzerinde göster"
     },
     "eligibility": {
-      "premiumOwner": "Custom emoji and message effects can depend on the Telegram account or bot owner's eligibility.",
-      "fragmentChannel": "Styled inline buttons require an eligible Fragment-linked Telegram channel or bot configuration."
+      "customEmoji": "Özel emojiler ve düğme simgeleri; Fragment'tan ek kullanıcı adı satın alan botlarda veya bot sahibinin Telegram Premium aboneliği varsa botun özel, grup ve süper grup sohbetlerine doğrudan gönderdiği mesajlarda kullanılabilir.",
+      "effects": "Mesaj efektleri yalnızca özel sohbetlerde kullanılabilir.",
+      "richLimits": "Zengin mesaj sınırları: 32.768 UTF-8 karakteri, 500 blok, 16 iç içe seviye, 50 medya eki ve 20 tablo sütunu.",
+      "drafts": "Zengin mesaj taslakları geçici 30 saniyelik önizlemelerdir ve kalıcı bir mesaj olarak otomatik biçimde sonlandırılır."
     },
     "advanced": {
-      "addDraft": "Add draft update",
-      "draft": "Draft {number}",
-      "draftId": "Draft ID",
-      "emptyPreview": "Nothing to preview",
-      "finalMessage": "Final message",
-      "intervalMs": "Draft interval (ms)",
-      "modeGroup": "Rich Message representation",
+      "addDraft": "Taslak güncellemesi ekle",
+      "draft": "Taslak {number}",
+      "draftId": "Taslak kimliği",
+      "emptyPreview": "Önizlenecek içerik yok",
+      "finalMessage": "Son mesaj",
+      "intervalMs": "Taslak aralığı (ms)",
+      "modeGroup": "Zengin mesaj gösterimi",
       "modes": {
         "html": "HTML",
         "markdown": "Markdown",
-        "blocks": "Blocks JSON",
-        "media": "Media JSON"
+        "blocks": "Blok JSON’u",
+        "media": "Medya JSON’u"
       },
-      "preview": "Rich Message preview",
-      "removeDraft": "Remove draft update",
-      "settingsGroup": "Rich Message settings",
-      "source": "Rich Message source",
-      "template": "Insert {id}",
-      "templateGroup": "Rich Message templates",
-      "toggleRtl": "Right-to-left layout",
-      "toggleSkipEntityDetection": "Skip automatic entity detection"
+      "preview": "Zengin mesaj önizlemesi",
+      "removeDraft": "Taslak güncellemesini kaldır",
+      "settingsGroup": "Zengin mesaj ayarları",
+      "source": "Zengin mesaj kaynağı",
+      "template": "{id} ekle",
+      "templateGroup": "Zengin mesaj şablonları",
+      "toggleRtl": "Sağdan sola düzen",
+      "toggleSkipEntityDetection": "Otomatik varlık algılamayı atla"
     }
   },
   "telegramRichTextEditor": {
     "actions": {
-      "apply": "Apply",
-      "cancel": "Cancel",
-      "insert": "Insert"
+      "apply": "Uygula",
+      "cancel": "İptal",
+      "insert": "Ekle"
     },
     "editor": {
-      "ariaLabel": "Telegram formatted text editor",
-      "placeholder": "Write a Telegram message"
+      "ariaLabel": "Telegram biçimlendirilmiş metin düzenleyicisi",
+      "placeholder": "Telegram mesajı yazın"
     },
     "toolbar": {
-      "label": "Telegram formatting toolbar",
-      "bold": "Bold",
-      "italic": "Italic",
-      "underline": "Underline",
-      "strike": "Strikethrough",
+      "label": "Telegram biçimlendirme araç çubuğu",
+      "bold": "Kalın",
+      "italic": "İtalik",
+      "underline": "Altı çizili",
+      "strike": "Üstü çizili",
       "spoiler": "Spoiler",
-      "code": "Inline code",
-      "pre": "Preformatted block",
-      "blockquote": "Block quote",
-      "expandableBlockquote": "Expandable block quote",
-      "link": "Link",
-      "mention": "Telegram user mention",
-      "customEmoji": "Custom emoji",
-      "dateTime": "Localized date and time"
+      "code": "Satır içi kod",
+      "pre": "Önceden biçimlendirilmiş blok",
+      "blockquote": "Blok alıntı",
+      "expandableBlockquote": "Genişletilebilir blok alıntı",
+      "link": "Bağlantı",
+      "mention": "Telegram kullanıcısından bahset",
+      "customEmoji": "Özel emoji",
+      "dateTime": "Yerelleştirilmiş tarih ve saat"
     },
     "link": {
-      "title": "Insert link",
-      "description": "Enter an approved HTTP, HTTPS, mail, phone, or Telegram URL.",
+      "title": "Bağlantı ekle",
+      "description": "Onaylı bir HTTP, HTTPS, e-posta, telefon veya Telegram URL’si girin.",
       "urlLabel": "URL",
-      "error": "Enter a supported URL."
+      "error": "Desteklenen bir URL girin."
     },
     "mention": {
-      "title": "Mention Telegram user",
-      "description": "Enter the numeric Telegram user ID.",
-      "userIdLabel": "Telegram user ID",
-      "error": "Enter a valid Telegram user ID.",
-      "fallback": "User {userId}"
+      "title": "Telegram kullanıcısından bahset",
+      "description": "Sayısal Telegram kullanıcı kimliğini girin.",
+      "userIdLabel": "Telegram kullanıcı kimliği",
+      "error": "Geçerli bir Telegram kullanıcı kimliği girin.",
+      "fallback": "Kullanıcı {userId}"
     },
     "pre": {
-      "title": "Insert preformatted block",
-      "description": "Optionally identify the programming language.",
-      "languageLabel": "Language",
-      "error": "Use up to 32 letters, numbers, or common language-name symbols."
+      "title": "Önceden biçimlendirilmiş blok ekle",
+      "description": "İsteğe bağlı olarak programlama dilini belirtin.",
+      "languageLabel": "Dil",
+      "error": "En fazla 32 harf, sayı veya yaygın dil adı simgesi kullanın."
     },
     "customEmoji": {
-      "title": "Insert custom emoji",
-      "description": "Use an eligible Telegram custom emoji ID and a text fallback.",
-      "idLabel": "Custom emoji ID",
-      "idError": "Enter a valid Telegram custom emoji ID.",
-      "fallbackLabel": "Fallback emoji or text",
-      "fallbackError": "Enter a fallback value.",
-      "insert": "Insert custom emoji",
-      "remove": "Remove",
-      "saved": "Saved custom emoji"
+      "title": "Özel emoji ekle",
+      "description": "Uygun bir Telegram özel emoji kimliği ve metin yedeği kullanın.",
+      "idLabel": "Özel emoji kimliği",
+      "idError": "Geçerli bir Telegram özel emoji kimliği girin.",
+      "fallbackLabel": "Yedek emoji veya metin",
+      "fallbackError": "Bir yedek değer girin.",
+      "insert": "Özel emoji ekle",
+      "remove": "Kaldır",
+      "saved": "Kaydedilmiş özel emoji"
     },
     "dateTime": {
-      "title": "Insert localized date and time",
-      "description": "Telegram will render the Unix timestamp in the reader's local time.",
-      "unixLabel": "Unix timestamp",
-      "unixError": "Enter a valid non-negative Unix timestamp.",
-      "formatLabel": "Display format",
-      "fallbackLabel": "Fallback text",
-      "fallbackError": "Enter fallback text."
+      "title": "Yerelleştirilmiş tarih ve saat ekle",
+      "description": "Telegram, Unix zaman damgasını okuyucunun yerel saatinde gösterir.",
+      "unixLabel": "Unix zaman damgası",
+      "unixError": "Geçerli, negatif olmayan bir Unix zaman damgası girin.",
+      "formatLabel": "Görüntüleme biçimi",
+      "fallbackLabel": "Yedek metin",
+      "fallbackError": "Yedek metin girin."
     }
   },
   "telegram": {

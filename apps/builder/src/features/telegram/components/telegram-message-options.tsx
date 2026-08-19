@@ -428,10 +428,12 @@ export const TelegramMessageOptions = ({
             </fieldset>
           ) : null}
 
-          <div className="rounded-md bg-muted p-3 text-muted-foreground text-xs">
-            <p>{t("eligibility.premiumOwner")}</p>
-            <p>{t("eligibility.fragmentChannel")}</p>
-          </div>
+          <ul className="list-disc space-y-1 rounded-md bg-muted py-3 pr-3 pl-7 text-muted-foreground text-xs">
+            <li>{t("eligibility.customEmoji")}</li>
+            <li>{t("eligibility.effects")}</li>
+            <li>{t("eligibility.richLimits")}</li>
+            <li>{t("eligibility.drafts")}</li>
+          </ul>
         </div>
       ) : null}
     </section>

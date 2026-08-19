@@ -405,8 +405,10 @@ describe("TelegramMessageOptions", () => {
       messageEffectId: "effect-42",
       protectContent: true,
     })
-    expect(container.textContent).toContain("eligibility.premiumOwner")
-    expect(container.textContent).toContain("eligibility.fragmentChannel")
+    expect(container.textContent).toContain("eligibility.customEmoji")
+    expect(container.textContent).toContain("eligibility.effects")
+    expect(container.textContent).toContain("eligibility.richLimits")
+    expect(container.textContent).toContain("eligibility.drafts")
   })
 
   test("switches to an advanced rich message with a draft sequence and resets to conventional mode", () => {

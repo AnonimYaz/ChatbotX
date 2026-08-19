@@ -411,7 +411,7 @@
       "title": "Telegram formatting is configured in the selected flow",
       "sendNow": "Messages sent now preserve the selected flow's Telegram formatting, rich blocks, captions, and button appearance.",
       "scheduled": "Scheduled delivery preserves the selected flow version's Telegram formatting when the broadcast runs.",
-      "compatibility": "Advanced effects, custom emoji, and styled buttons still depend on the recipient's Telegram client and bot or channel eligibility."
+      "compatibility": "Message effects are private-chat only. Custom emoji and button icons require bot-owner or Fragment eligibility; unsupported presentations use Telegram's fallback."
     },
     "tiktokActiveContacts": {
       "title": "TikTok",
@@ -3635,7 +3635,7 @@
     },
     "buttonAppearance": {
       "title": "Telegram button appearance",
-      "description": "Button styles and custom emoji require a compatible Telegram client and an eligible bot or channel.",
+      "description": "Button styles are shown by compatible Telegram clients. Custom emoji icons follow the bot-owner and Fragment eligibility rules below.",
       "style": "Button style",
       "default": "Telegram default",
       "customEmojiId": "Custom emoji ID",
@@ -3669,8 +3669,10 @@
       "above": "Show caption above media"
     },
     "eligibility": {
-      "premiumOwner": "Custom emoji and message effects can depend on the Telegram account or bot owner's eligibility.",
-      "fragmentChannel": "Styled inline buttons require an eligible Fragment-linked Telegram channel or bot configuration."
+      "customEmoji": "Custom emoji and button icons require additional Fragment usernames, or a Premium bot owner for messages sent directly to private, group, and supergroup chats.",
+      "effects": "Message effects are available only in private chats.",
+      "richLimits": "Rich-message limits: 32,768 UTF-8 characters, 500 blocks, 16 nested levels, 50 media attachments, and 20 table columns.",
+      "drafts": "Rich-message drafts are temporary 30-second previews and are finalized automatically as a permanent message."
     },
     "advanced": {
       "addDraft": "Add draft update",
