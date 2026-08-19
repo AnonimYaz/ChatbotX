@@ -23,6 +23,7 @@ vi.mock("../src/lib/logger", () => ({
 
 import {
   getCustomEmojiStickers,
+  getStickerSet,
   getTelegramFileUrl,
   sendTelegramAnimation,
   sendTelegramAudio,
@@ -45,6 +46,7 @@ import type {
   TelegramSendRichMessageRequest,
   TelegramSendVideoRequest,
   TelegramSticker,
+  TelegramStickerSet,
 } from "../src/schema"
 
 const SYNTHETIC_BOT_TOKEN = "123456789:TEST_ONLY_BOT_TOKEN"
@@ -311,6 +313,39 @@ describe("Telegram Bot API transport", () => {
     expect(result).toBe(stickers)
     expect(mocks.post).toHaveBeenCalledWith("getCustomEmojiStickers", {
       json: { custom_emoji_ids: customEmojiIds },
+    })
+  })
+
+  test("gets a named custom emoji sticker set", async () => {
+    const stickerSet: TelegramStickerSet = {
+      name: "favorite_pack_by_example_bot",
+      title: "Favorite pack",
+      sticker_type: "custom_emoji",
+      stickers: [
+        {
+          file_id: "sticker-file",
+          file_unique_id: "sticker-unique",
+          type: "custom_emoji",
+          width: 100,
+          height: 100,
+          emoji: "👍",
+          custom_emoji_id: "5368324170671202286",
+          thumbnail: {
+            file_id: "thumbnail-file",
+            file_unique_id: "thumbnail-unique",
+            width: 100,
+            height: 100,
+          },
+        },
+      ],
+    }
+    mocks.post.mockResolvedValueOnce({ ok: true, result: stickerSet })
+
+    const result = await getStickerSet(auth, stickerSet.name)
+
+    expect(result).toBe(stickerSet)
+    expect(mocks.post).toHaveBeenCalledWith("getStickerSet", {
+      json: { name: stickerSet.name },
     })
   })
 

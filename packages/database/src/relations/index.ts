@@ -111,6 +111,7 @@ import { sequenceStepRelations } from "./sequence-step"
 import { spreadsheetRelations } from "./spreadsheet"
 import { tagRelations } from "./tag"
 import { tagChannelRelations } from "./tag-channel"
+import { telegramCustomEmojiPackRelations } from "./telegram-custom-emoji-pack"
 import { triggerRelations } from "./trigger"
 import { conditionRelations } from "./trigger-condition"
 import { triggerContactHistoryRelations } from "./trigger-contact-history"
@@ -226,6 +227,7 @@ export const relations = {
   ...botFieldRelations,
   ...savedReplyRelations,
   ...integrationTelegramRelations,
+  ...telegramCustomEmojiPackRelations,
   ...integrationTiktokRelations,
   ...integrationInstagramRelations,
   ...integrationActiveCampaignRelations,

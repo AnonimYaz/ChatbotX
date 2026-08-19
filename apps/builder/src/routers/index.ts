@@ -136,6 +136,11 @@ export const router = {
       default: m.integrationWhatsappAPIs,
     })),
   ),
+  telegramCustomEmojiAPIs: lazy(() =>
+    import("@/features/telegram/api").then((m) => ({
+      default: m.telegramCustomEmojiAPIs,
+    })),
+  ),
   whatsappMessageTemplateAPIs: lazy(() =>
     import("@/features/integration-whatsapp/message-templates/api").then(
       (m) => ({ default: m.whatsappMessageTemplateAPIs }),

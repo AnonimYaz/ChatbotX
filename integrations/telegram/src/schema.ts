@@ -598,10 +598,23 @@ export const telegramStickerSchema = z.object({
   width: z.number(),
   height: z.number(),
   type: z.string().optional(),
+  is_animated: z.boolean().optional(),
+  is_video: z.boolean().optional(),
+  thumbnail: telegramPhotoSizeSchema.optional(),
   emoji: z.string().optional(),
   custom_emoji_id: z.string().optional(),
+  needs_repainting: z.boolean().optional(),
 })
 export type TelegramSticker = z.infer<typeof telegramStickerSchema>
+
+export const telegramStickerSetSchema = z.object({
+  name: z.string(),
+  title: z.string(),
+  sticker_type: z.string(),
+  stickers: z.array(telegramStickerSchema),
+  thumbnail: telegramPhotoSizeSchema.optional(),
+})
+export type TelegramStickerSet = z.infer<typeof telegramStickerSetSchema>
 
 export const telegramMessageSchema = z
   .object({
@@ -884,6 +897,10 @@ export type TelegramSendRichMessageDraftRequest = {
 
 export type TelegramGetCustomEmojiStickersRequest = {
   custom_emoji_ids: string[]
+}
+
+export type TelegramGetStickerSetRequest = {
+  name: string
 }
 
 export type TelegramSendChatActionRequest = {

@@ -3745,14 +3745,39 @@
     },
     "customEmoji": {
       "title": "Insert custom emoji",
-      "description": "Use an eligible Telegram custom emoji ID and a text fallback.",
+      "description": "Choose from your saved Telegram custom emoji packs or enter an ID manually.",
       "idLabel": "Custom emoji ID",
       "idError": "Enter a valid Telegram custom emoji ID.",
       "fallbackLabel": "Fallback emoji or text",
       "fallbackError": "Enter a fallback value.",
       "insert": "Insert custom emoji",
       "remove": "Remove",
-      "saved": "Saved custom emoji"
+      "saved": "Saved custom emoji",
+      "manual": {
+        "title": "Enter an ID manually"
+      },
+      "packs": {
+        "linkLabel": "Telegram custom emoji pack link",
+        "linkPlaceholder": "https://t.me/addemoji/pack_name",
+        "add": "Add pack",
+        "loadError": "Could not load custom emoji packs.",
+        "importError": "Could not add this pack. Check that it is a custom emoji pack available to the connected bot.",
+        "refreshError": "Could not refresh this pack.",
+        "deleteError": "Could not remove this pack.",
+        "search": "Search packs and emoji",
+        "all": "All",
+        "recents": "Recent",
+        "favorites": "Favorites",
+        "emojiCount": "{count} emoji",
+        "refresh": "Refresh {title}",
+        "delete": "Remove {title}",
+        "select": "Insert {fallback}",
+        "favorite": "Add {fallback} to favorites",
+        "unfavorite": "Remove {fallback} from favorites",
+        "loading": "Loading custom emoji…",
+        "empty": "Add a Telegram custom emoji pack link to start your visual library.",
+        "noResults": "No custom emoji match your search."
+      }
     },
     "dateTime": {
       "title": "Insert localized date and time",

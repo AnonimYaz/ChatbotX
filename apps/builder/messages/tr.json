@@ -3649,14 +3649,39 @@
     },
     "customEmoji": {
       "title": "Özel emoji ekle",
-      "description": "Uygun bir Telegram özel emoji kimliği ve metin yedeği kullanın.",
+      "description": "Özel emoji paketlerinizden seçim yapın veya kimliği elle girin.",
       "idLabel": "Özel emoji kimliği",
       "idError": "Geçerli bir Telegram özel emoji kimliği girin.",
       "fallbackLabel": "Yedek emoji veya metin",
       "fallbackError": "Bir yedek değer girin.",
       "insert": "Özel emoji ekle",
       "remove": "Kaldır",
-      "saved": "Kaydedilmiş özel emoji"
+      "saved": "Kaydedilmiş özel emoji",
+      "manual": {
+        "title": "Kimliği elle gir"
+      },
+      "packs": {
+        "linkLabel": "Telegram özel emoji paketi bağlantısı",
+        "linkPlaceholder": "https://t.me/addemoji/paket_adi",
+        "add": "Paket ekle",
+        "loadError": "Özel emoji paketleri yüklenemedi.",
+        "importError": "Bu paket eklenemedi. Bağlı botun erişebildiği bir özel emoji paketi olduğunu kontrol edin.",
+        "refreshError": "Bu paket yenilenemedi.",
+        "deleteError": "Bu paket kaldırılamadı.",
+        "search": "Paketlerde ve emojilerde ara",
+        "all": "Tümü",
+        "recents": "Son kullanılanlar",
+        "favorites": "Favoriler",
+        "emojiCount": "{count} emoji",
+        "refresh": "{title} paketini yenile",
+        "delete": "{title} paketini kaldır",
+        "select": "{fallback} ekle",
+        "favorite": "{fallback} emojisini favorilere ekle",
+        "unfavorite": "{fallback} emojisini favorilerden kaldır",
+        "loading": "Özel emojiler yükleniyor…",
+        "empty": "Görsel kitaplığınızı başlatmak için bir Telegram özel emoji paketi bağlantısı ekleyin.",
+        "noResults": "Aramanızla eşleşen özel emoji yok."
+      }
     },
     "dateTime": {
       "title": "Yerelleştirilmiş tarih ve saat ekle",

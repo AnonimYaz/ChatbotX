@@ -7,6 +7,7 @@ import type {
   TelegramBotInfo,
   TelegramGetCustomEmojiStickersRequest,
   TelegramGetFileResponse,
+  TelegramGetStickerSetRequest,
   TelegramSendAnimationRequest,
   TelegramSendAudioRequest,
   TelegramSendChatActionRequest,
@@ -17,6 +18,7 @@ import type {
   TelegramSendRichMessageRequest,
   TelegramSendVideoRequest,
   TelegramSticker,
+  TelegramStickerSet,
 } from "../schema"
 
 export const sendTelegramMessage = (
@@ -127,6 +129,20 @@ export const getCustomEmojiStickers = (
     } satisfies TelegramGetCustomEmojiStickersRequest
     const response = await client.post<TelegramApiResponse<TelegramSticker[]>>(
       "getCustomEmojiStickers",
+      { json: payload },
+    )
+    return response.result
+  })
+
+export const getStickerSet = (
+  auth: TelegramAuthValue,
+  name: string,
+): Promise<TelegramStickerSet> =>
+  rescue("getStickerSet", async () => {
+    const client = createTelegramClient(auth.secretText)
+    const payload = { name } satisfies TelegramGetStickerSetRequest
+    const response = await client.post<TelegramApiResponse<TelegramStickerSet>>(
+      "getStickerSet",
       { json: payload },
     )
     return response.result
