@@ -26,6 +26,10 @@ export function* convertFlowStepText(
   const {
     data: { step, contact },
   } = props
+  const chatId = contact.sourceId
+  if (!chatId) {
+    return
+  }
   const buttons = [
     ...step.buttons.map((button) =>
       buildInlineButton({
@@ -48,7 +52,7 @@ export function* convertFlowStepText(
       : buildInlineKeyboardFromButtons(buttons, MAX_INLINE_BUTTONS_PER_ROW)
 
   yield buildTelegramTextPayload({
-    chatId: contact.sourceId,
+    chatId,
     text: step.text,
     options,
     replyMarkup,

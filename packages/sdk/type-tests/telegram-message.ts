@@ -1,4 +1,4 @@
-import { telegramRichMessageSchema } from "@chatbotx.io/flow-config"
+import { telegramIncomingRichMessageSchema } from "@chatbotx.io/flow-config"
 import type {
   IncomingMessage,
   MessageButtonTemplate,
@@ -50,7 +50,7 @@ const _incomingMessage: IncomingMessage = {
   },
 }
 
-const _officialNestedRichMessage = telegramRichMessageSchema.parse({
+const _officialNestedRichMessage = telegramIncomingRichMessageSchema.parse({
   blocks: [
     {
       type: "details",

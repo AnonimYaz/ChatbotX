@@ -75,9 +75,9 @@ const flattenRichText = (value: unknown): string => {
     }
     if (
       record.type === "custom_emoji" &&
-      typeof record.alternativeText === "string"
+      typeof record.alternative_text === "string"
     ) {
-      parts.push(record.alternativeText)
+      parts.push(record.alternative_text)
     } else if (record.text !== undefined) {
       stack.push(record.text)
     }
@@ -89,13 +89,6 @@ const flattenRichText = (value: unknown): string => {
 const getRichMessagePlainText = (
   richMessage: TelegramIncomingRichMessage,
 ): string => {
-  if (typeof richMessage.markdown === "string") {
-    return richMessage.markdown
-  }
-  if (typeof richMessage.html === "string") {
-    return richMessage.html
-  }
-
   const lines: string[] = []
   const blocks = Array.isArray(richMessage.blocks) ? richMessage.blocks : []
   const stack: unknown[] = [...blocks].reverse()
@@ -484,15 +477,6 @@ const getRichMessageAttachmentSources = (
       fileId,
       mimeType: getRichMediaMimeType(type, media),
     })
-  }
-
-  if (Array.isArray(richMessage.media)) {
-    for (const mediaItem of richMessage.media) {
-      const media = asRecord(asRecord(mediaItem)?.media)
-      if (media) {
-        append(media.type, media.media, media)
-      }
-    }
   }
 
   const blocks = Array.isArray(richMessage.blocks) ? richMessage.blocks : []

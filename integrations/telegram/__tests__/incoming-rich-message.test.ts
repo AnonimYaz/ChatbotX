@@ -2,7 +2,6 @@ import {
   TELEGRAM_CAPTION_MAX_TEXT_UTF16_CODE_UNITS,
   TELEGRAM_MESSAGE_MAX_TEXT_UTF16_CODE_UNITS,
   TELEGRAM_RICH_MESSAGE_MAX_BLOCKS,
-  TELEGRAM_RICH_MESSAGE_MAX_MEDIA,
 } from "@chatbotx.io/flow-config"
 import { describe, expect, test } from "vitest"
 import { receiveMessage } from "../src/handlers/message/incoming-message"
@@ -194,26 +193,17 @@ describe("incoming Telegram rich content", () => {
     ).rejects.toThrow()
   })
 
-  test("accepts official maximum rich block and media array sizes", async () => {
+  test("accepts the official maximum rich block array size", async () => {
     const blocks = Array.from(
       { length: TELEGRAM_RICH_MESSAGE_MAX_BLOCKS },
       () => ({ type: "divider" }),
     )
-    const media = Array.from(
-      { length: TELEGRAM_RICH_MESSAGE_MAX_MEDIA },
-      (_, index) => ({
-        id: `media-${index}`,
-        media: { type: "photo", media: `attach://media-${index}` },
-      }),
-    )
-
     const result = await receiveRichPayload({
-      rich_message: { blocks, media },
+      rich_message: { blocks },
     })
 
     expect(result.message?.contentAttributes?.telegram?.richMessage).toEqual({
       blocks,
-      media,
     })
   })
 
@@ -263,7 +253,7 @@ describe("incoming Telegram rich content", () => {
                   type: "date_time",
                   text: "Today",
                   unix_time: 1_765_440_000,
-                  date_time_format: "yyyy-MM-dd",
+                  date_time_format: "wDT",
                 },
                 align: "right",
                 valign: "bottom",
@@ -305,53 +295,7 @@ describe("incoming Telegram rich content", () => {
     expect(result.message.contentAttributes).toEqual({
       telegram: {
         chatType: "private",
-        richMessage: {
-          isRtl: true,
-          blocks: [
-            richMessage.blocks[0],
-            {
-              ...richMessage.blocks[1],
-              blocks: [
-                {
-                  type: "blockquote",
-                  blocks: [
-                    {
-                      type: "paragraph",
-                      text: [
-                        {
-                          type: "custom_emoji",
-                          customEmojiId: "5368324170671202286",
-                          alternativeText: "✨",
-                        },
-                        " shipped",
-                      ],
-                    },
-                    richMessage.blocks[1]?.blocks?.[0]?.blocks?.[1],
-                  ],
-                },
-              ],
-            },
-            {
-              ...richMessage.blocks[2],
-              cells: [
-                [
-                  richMessage.blocks[2]?.cells?.[0]?.[0],
-                  {
-                    text: {
-                      type: "date_time",
-                      text: "Today",
-                      unixTime: 1_765_440_000,
-                      dateTimeFormat: "yyyy-MM-dd",
-                    },
-                    align: "right",
-                    valign: "bottom",
-                  },
-                ],
-              ],
-            },
-            richMessage.blocks[3],
-          ],
-        },
+        richMessage: { isRtl: true, blocks: richMessage.blocks },
       },
     })
   })
@@ -377,7 +321,7 @@ describe("incoming Telegram rich content", () => {
     const blocks = [
       {
         type: "paragraph",
-        text: [{ type: "link", text: "Open", url }],
+        text: [{ type: "url", text: "Open", url }],
       },
     ]
 
@@ -387,7 +331,7 @@ describe("incoming Telegram rich content", () => {
           {
             type: "paragraph",
             text: [
-              { type: "link", text: "Open", url: "https://example.com/path" },
+              { type: "url", text: "Open", url: "https://example.com/path" },
             ],
           },
         ],
@@ -604,10 +548,7 @@ describe("incoming Telegram rich content", () => {
     ).rejects.toThrow()
   })
 
-  test.each([
-    ["blocks", TELEGRAM_RICH_MESSAGE_MAX_BLOCKS],
-    ["media", TELEGRAM_RICH_MESSAGE_MAX_MEDIA],
-  ] as const)("rejects an oversized rich %s array before inspecting its elements", async (field, maximum) => {
+  test("rejects an oversized rich block array before inspecting its elements", async () => {
     let trapCalls = 0
     const unsafeElement = new Proxy(
       { type: "divider" },
@@ -630,23 +571,14 @@ describe("incoming Telegram rich content", () => {
         },
       },
     )
-    const values: unknown[] = Array.from({ length: maximum }, () =>
-      field === "blocks"
-        ? { type: "divider" }
-        : {
-            id: "safe-id",
-            media: { type: "photo", media: "safe-file-id" },
-          },
+    const values: unknown[] = Array.from(
+      { length: TELEGRAM_RICH_MESSAGE_MAX_BLOCKS },
+      () => ({ type: "divider" }),
     )
     values.push(unsafeElement)
 
     await expect(
-      receiveRichPayload({
-        rich_message:
-          field === "blocks"
-            ? { blocks: values }
-            : { html: "safe", media: values },
-      }),
+      receiveRichPayload({ rich_message: { blocks: values } }),
     ).rejects.toThrow()
     expect(trapCalls).toBe(0)
   })

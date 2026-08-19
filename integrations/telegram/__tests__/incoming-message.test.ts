@@ -59,6 +59,18 @@ const createAttachmentPayload = (message: Record<string, unknown>) => ({
   },
 })
 
+const richPhotoBlock = (fileId: string) => ({
+  type: "photo",
+  photo: [
+    {
+      file_id: fileId,
+      file_unique_id: `${fileId}-unique`,
+      width: 1,
+      height: 1,
+    },
+  ],
+})
+
 const receiveAttachmentMessage = (
   attachmentCtx: typeof ctx,
   message: Record<string, unknown>,
@@ -392,7 +404,7 @@ describe("receiveMessage", () => {
     ])
   })
 
-  test("uploads safe rich media IDs in deterministic order without duplicates or arbitrary URL fetches", async () => {
+  test("uploads official rich block media IDs in deterministic order", async () => {
     const putObject = vi.fn().mockResolvedValue(undefined)
     const attachmentCtx = {
       auth: { secretText: "telegram-token" },
@@ -430,23 +442,6 @@ describe("receiveMessage", () => {
             },
             date: 1_765_440_000,
             rich_message: {
-              media: [
-                {
-                  id: "rich-photo",
-                  media: { type: "photo", media: "rich-photo-file-id" },
-                },
-                {
-                  id: "provider-audio",
-                  media: {
-                    type: "audio",
-                    media: "https://provider.example/audio?token=secret",
-                  },
-                },
-                {
-                  id: "rich-video",
-                  media: { type: "video", media: "block-video-file-id" },
-                },
-              ],
               blocks: [
                 {
                   type: "photo",
@@ -476,6 +471,9 @@ describe("receiveMessage", () => {
                       video: {
                         file_id: "block-video-file-id",
                         file_unique_id: "block-video-unique",
+                        duration: 1,
+                        width: 1,
+                        height: 1,
                       },
                     },
                     {
@@ -483,6 +481,9 @@ describe("receiveMessage", () => {
                       animation: {
                         file_id: "block-animation-file-id",
                         file_unique_id: "block-animation-unique",
+                        duration: 1,
+                        width: 1,
+                        height: 1,
                       },
                     },
                     {
@@ -490,6 +491,7 @@ describe("receiveMessage", () => {
                       audio: {
                         file_id: "block-audio-file-id",
                         file_unique_id: "block-audio-unique",
+                        duration: 1,
                         mime_type: "audio/ogg",
                       },
                     },
@@ -498,6 +500,7 @@ describe("receiveMessage", () => {
                       voice_note: {
                         file_id: "block-voice-file-id",
                         file_unique_id: "block-voice-unique",
+                        duration: 1,
                       },
                     },
                   ],
@@ -510,9 +513,8 @@ describe("receiveMessage", () => {
     })
 
     const expectedFileIds = [
-      "rich-photo-file-id",
-      "block-video-file-id",
       "block-photo-large-id",
+      "block-video-file-id",
       "block-animation-file-id",
       "block-audio-file-id",
       "block-voice-file-id",
@@ -525,15 +527,11 @@ describe("receiveMessage", () => {
         (fileId) => `https://telegram-files.example/${fileId}`,
       ),
     )
-    expect(fetchMock).not.toHaveBeenCalledWith(
-      "https://provider.example/audio?token=secret",
-    )
     expect(
       putObject.mock.calls.map(([, , options]) => options.ContentType),
     ).toEqual([
       "image/jpeg",
       "video/mp4",
-      "image/jpeg",
       "video/mp4",
       "audio/ogg",
       "audio/ogg",
@@ -543,18 +541,10 @@ describe("receiveMessage", () => {
     ).toEqual([
       "image/jpeg",
       "video/mp4",
-      "image/jpeg",
       "video/mp4",
       "audio/ogg",
       "audio/ogg",
     ])
-    expect(result.message?.attachments).toEqual(
-      expect.arrayContaining([
-        expect.not.objectContaining({
-          url: "https://provider.example/audio?token=secret",
-        }),
-      ]),
-    )
   })
 
   test("limits deterministic unique attachment sources before starting network work", async () => {
@@ -576,10 +566,9 @@ describe("receiveMessage", () => {
     const fetchMock = vi.fn(() => new Response(Uint8Array.of(1)))
     vi.stubGlobal("fetch", fetchMock)
 
-    const richMedia = Array.from({ length: 7 }, (_, index) => ({
-      id: `rich-${index}`,
-      media: { type: "photo", media: `rich-file-${index}` },
-    }))
+    const richMedia = Array.from({ length: 7 }, (_, index) =>
+      richPhotoBlock(`rich-file-${index}`),
+    )
     const result = await receiveAttachmentMessage(attachmentCtx, {
       photo: [
         {
@@ -596,7 +585,7 @@ describe("receiveMessage", () => {
       audio: { file_id: "top-audio", file_unique_id: "top-audio-unique" },
       video: { file_id: "top-video", file_unique_id: "top-video-unique" },
       voice: { file_id: "top-voice", file_unique_id: "top-voice-unique" },
-      rich_message: { blocks: [{ type: "divider" }], media: richMedia },
+      rich_message: { blocks: richMedia },
     })
 
     const expectedFileIds = [
@@ -729,11 +718,7 @@ describe("receiveMessage", () => {
 
     const resultPromise = receiveAttachmentMessage(attachmentCtx, {
       rich_message: {
-        blocks: [{ type: "divider" }],
-        media: ["first", "second", "third", "fourth"].map((fileId) => ({
-          id: fileId,
-          media: { type: "photo", media: fileId },
-        })),
+        blocks: ["first", "second", "third", "fourth"].map(richPhotoBlock),
       },
     })
 
@@ -921,11 +906,7 @@ describe("receiveMessage", () => {
     const fileIds = ["stalled", "later-valid"]
     const resultPromise = receiveAttachmentMessage(attachmentCtx, {
       rich_message: {
-        blocks: [{ type: "divider" }],
-        media: fileIds.map((fileId) => ({
-          id: fileId,
-          media: { type: "photo", media: fileId },
-        })),
+        blocks: fileIds.map(richPhotoBlock),
       },
     })
 
@@ -976,11 +957,7 @@ describe("receiveMessage", () => {
     const fileIds = Array.from({ length: 10 }, (_, index) => `file-${index}`)
     const result = await receiveAttachmentMessage(attachmentCtx, {
       rich_message: {
-        blocks: [{ type: "divider" }],
-        media: fileIds.map((fileId) => ({
-          id: fileId,
-          media: { type: "photo", media: fileId },
-        })),
+        blocks: fileIds.map(richPhotoBlock),
       },
     })
 
@@ -1021,11 +998,7 @@ describe("receiveMessage", () => {
 
     const result = await receiveAttachmentMessage(attachmentCtx, {
       rich_message: {
-        blocks: [{ type: "divider" }],
-        media: ["unavailable", "available"].map((fileId) => ({
-          id: fileId,
-          media: { type: "photo", media: fileId },
-        })),
+        blocks: ["unavailable", "available"].map(richPhotoBlock),
       },
     })
 
@@ -1067,11 +1040,7 @@ describe("receiveMessage", () => {
 
     const result = await receiveAttachmentMessage(attachmentCtx, {
       rich_message: {
-        blocks: [{ type: "divider" }],
-        media: ["denied", "available"].map((fileId) => ({
-          id: fileId,
-          media: { type: "photo", media: fileId },
-        })),
+        blocks: ["denied", "available"].map(richPhotoBlock),
       },
     })
 

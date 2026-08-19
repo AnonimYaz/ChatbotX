@@ -1,7 +1,7 @@
 import { types as nodeUtilTypes } from "node:util"
 import {
+  telegramIncomingRichMessageSchema as canonicalTelegramIncomingRichMessageSchema,
   telegramMessageEntitySchema as canonicalTelegramMessageEntitySchema,
-  telegramRichMessageSchema as canonicalTelegramRichMessageSchema,
   TELEGRAM_CAPTION_MAX_ENTITIES,
   TELEGRAM_CAPTION_MAX_TEXT_UTF16_CODE_UNITS,
   TELEGRAM_MESSAGE_MAX_ENTITIES,
@@ -516,98 +516,6 @@ const telegramWebhookRichMessageSchema = z
 
     return canonicalRichMessage
   })
-  .pipe(z.any())
-  .pipe(canonicalTelegramRichMessageSchema)
-
-const RICH_MESSAGE_CANONICAL_KEYS: Readonly<Record<string, string>> = {
-  custom_emoji_id: "customEmojiId",
-  alternative_text: "alternativeText",
-  unix_time: "unixTime",
-  date_time_format: "dateTimeFormat",
-}
-const MAX_RICH_MESSAGE_METADATA_NODES = 20_000
-
-type RichCloneFrame = {
-  source: Record<string, unknown> | unknown[]
-  target: Record<string, unknown> | unknown[]
-}
-
-const cloneCanonicalRichMessage = (value: unknown): unknown => {
-  if (!(value && typeof value === "object")) {
-    return value
-  }
-
-  const root: Record<string, unknown> | unknown[] = Array.isArray(value)
-    ? []
-    : {}
-  const stack: RichCloneFrame[] = [
-    {
-      source: value as Record<string, unknown> | unknown[],
-      target: root,
-    },
-  ]
-  let visitedNodes = 0
-
-  while (stack.length > 0) {
-    visitedNodes += 1
-    if (visitedNodes > MAX_RICH_MESSAGE_METADATA_NODES) {
-      throw new Error("Telegram rich_message metadata is too large")
-    }
-
-    const frame = stack.pop()
-    if (!frame) {
-      break
-    }
-
-    const descriptors = Object.getOwnPropertyDescriptors(frame.source)
-    for (const [rawKey, descriptor] of Object.entries(descriptors)) {
-      if (Array.isArray(frame.source) && rawKey === "length") {
-        continue
-      }
-      if (!(descriptor.enumerable && "value" in descriptor)) {
-        continue
-      }
-
-      const key = RICH_MESSAGE_CANONICAL_KEYS[rawKey] ?? rawKey
-      if (
-        key !== rawKey &&
-        Object.hasOwn(frame.source, key) &&
-        descriptors[key] &&
-        "value" in descriptors[key] &&
-        descriptors[key].value !== undefined
-      ) {
-        throw new Error(
-          `Telegram rich_message contains both ${rawKey} and ${key}`,
-        )
-      }
-
-      const child = descriptor.value
-      if (child && typeof child === "object") {
-        const clonedChild: Record<string, unknown> | unknown[] = Array.isArray(
-          child,
-        )
-          ? []
-          : {}
-        Object.defineProperty(frame.target, key, {
-          configurable: true,
-          enumerable: true,
-          value: clonedChild,
-          writable: true,
-        })
-        stack.push({ source: child, target: clonedChild })
-      } else {
-        Object.defineProperty(frame.target, key, {
-          configurable: true,
-          enumerable: true,
-          value: child,
-          writable: true,
-        })
-      }
-    }
-  }
-
-  return root
-}
 
 const isSafeRichMessageUrl = (value: string): boolean => {
   try {
@@ -620,9 +528,8 @@ const isSafeRichMessageUrl = (value: string): boolean => {
 
 export const telegramIncomingRichMessageSchema =
   telegramWebhookRichMessageSchema
-    .transform(cloneCanonicalRichMessage)
     .pipe(z.any())
-    .pipe(canonicalTelegramRichMessageSchema)
+    .pipe(canonicalTelegramIncomingRichMessageSchema)
     .superRefine((richMessage, ctx) => {
       const stack: unknown[] = [richMessage]
 

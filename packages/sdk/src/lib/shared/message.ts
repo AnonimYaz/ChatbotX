@@ -1,9 +1,9 @@
 import type {
   ButtonPayload,
+  TelegramIncomingRichMessage as CanonicalTelegramIncomingRichMessage,
   TelegramButtonAppearance,
   TelegramMessageEntity,
   TelegramMessageOptions,
-  TelegramRichMessage,
 } from "@chatbotx.io/flow-config"
 import { z } from "zod"
 
@@ -36,7 +36,7 @@ export type OutgoingContact = {
   personaId?: string | null
 }
 
-export type TelegramIncomingRichMessage = TelegramRichMessage
+export type TelegramIncomingRichMessage = CanonicalTelegramIncomingRichMessage
 
 export type TelegramIncomingMessageMetadata = {
   chatType: string

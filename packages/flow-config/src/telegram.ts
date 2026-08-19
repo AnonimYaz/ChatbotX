@@ -2877,6 +2877,10 @@ type TelegramRichMessageContract = TelegramRichMessageCommon &
   TelegramRichMessageRepresentation<TelegramFinalInputRichBlock>
 type TelegramRichDraftMessageContract = TelegramRichMessageCommon &
   TelegramRichMessageRepresentation<TelegramDraftInputRichBlock>
+export type TelegramIncomingRichMessage = {
+  blocks: TelegramIncomingRichBlock[]
+  isRtl?: boolean
+}
 
 const telegramRichMessageCommonShape = {
   isRtl: z.boolean().optional(),
@@ -3027,6 +3031,26 @@ export const telegramRichMessageSchema = createTelegramRichMessageSchema({
   blockSchema: telegramFinalInputRichBlockCoreSchema,
 }) as z.ZodType<TelegramRichMessageContract>
 export type TelegramRichMessage = z.infer<typeof telegramRichMessageSchema>
+
+export const telegramIncomingRichMessageSchema = telegramSafeJsonGuardSchema
+  .pipe(
+    z.strictObject({
+      blocks: z
+        .array(telegramIncomingRichBlockCoreSchema)
+        .min(1)
+        .max(TELEGRAM_RICH_MESSAGE_MAX_BLOCKS),
+      isRtl: z.boolean().optional(),
+    }),
+  )
+  .pipe(z.any())
+  .pipe(
+    createTelegramRichMessageSchema({
+      allowAttachMedia: true,
+      allowThinking: false,
+      blockSchema: telegramIncomingRichBlockCoreSchema,
+    }),
+  )
+  .transform((value) => value as TelegramIncomingRichMessage)
 
 export const telegramRichDraftMessageSchema = createTelegramRichMessageSchema({
   allowAttachMedia: false,
