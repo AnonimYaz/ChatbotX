@@ -6,6 +6,7 @@ import { useTranslations } from "next-intl"
 import { useFormContext } from "react-hook-form"
 import { DirectUploadOrInsertLink } from "@/components/direct-upload"
 import { ButtonGroupEditor } from "@/features/flows/react-flow/steps/button/editor"
+import { TelegramFlowMessageOptionsField } from "../telegram-message-options-field"
 
 type SendCardStepEditorProps = {
   parentName: string
@@ -37,6 +38,13 @@ const SendCardStepEditor = ({ parentName }: SendCardStepEditorProps) => {
       </div>
       <div className="bg-slate-200 px-3 py-2 dark:bg-neutral-900">
         <ButtonGroupEditor parentName={`${parentName}.buttons`} />
+      </div>
+      <div className="border-t bg-background px-3 py-2">
+        <TelegramFlowMessageOptionsField
+          hasFiles
+          parentName={parentName}
+          textName={`${parentName}.title`}
+        />
       </div>
     </div>
   )

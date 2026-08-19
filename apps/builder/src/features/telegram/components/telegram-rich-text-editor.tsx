@@ -49,7 +49,7 @@ export type TelegramRichTextEditorHandle = Readonly<{
 export type TelegramRichTextEditorProps = Readonly<{
   className?: string
   disabled?: boolean
-  initialContent?: JSONContent
+  initialContent?: JSONContent | string
   onChange?: (value: TelegramRichTextEditorValue) => void
   placeholder?: string
 }>
@@ -61,11 +61,22 @@ export type TelegramRichTextEditorValue = Readonly<{
 }>
 
 const PREFORMATTED_LANGUAGE = /^[A-Za-z0-9][A-Za-z0-9_+#.-]{0,31}$/u
+const TELEGRAM_USER_LINK = /^tg:\/\/user\?id=(\d+)$/u
+
+const telegramAttribute = (
+  element: HTMLElement,
+  canonical: string,
+  editor: string,
+): string | null =>
+  element.getAttribute(canonical) ?? element.getAttribute(editor)
 
 const Spoiler = Mark.create({
   name: "spoiler",
   excludes: "code",
-  parseHTML: () => [{ tag: "span[data-telegram-spoiler]" }],
+  parseHTML: () => [
+    { tag: "tg-spoiler" },
+    { tag: "span[data-telegram-spoiler]" },
+  ],
   renderHTML: () => ["span", { "data-telegram-spoiler": "true" }, 0],
 })
 
@@ -84,10 +95,24 @@ const TelegramLink = Mark.create({
 
 const TextMention = Mark.create({
   name: "textMention",
+  priority: 100,
   inclusive: false,
   excludes: "code link textMention",
-  addAttributes: () => ({ userId: {} }),
-  parseHTML: () => [{ tag: "span[data-telegram-user-id]" }],
+  addAttributes: () => ({
+    userId: {
+      parseHTML: (element) => {
+        const explicit = element.getAttribute("data-telegram-user-id")
+        if (explicit) {
+          return explicit
+        }
+        return TELEGRAM_USER_LINK.exec(element.getAttribute("href") ?? "")?.[1]
+      },
+    },
+  }),
+  parseHTML: () => [
+    { tag: 'a[href^="tg://user?id="]' },
+    { tag: "span[data-telegram-user-id]" },
+  ],
   renderHTML: ({ HTMLAttributes }) => [
     "span",
     { "data-telegram-user-id": HTMLAttributes.userId },
@@ -101,8 +126,17 @@ const CustomEmoji = Node.create({
   group: "inline",
   inline: true,
   selectable: true,
-  addAttributes: () => ({ emojiId: {}, fallback: {} }),
-  parseHTML: () => [{ tag: "span[data-telegram-custom-emoji]" }],
+  addAttributes: () => ({
+    emojiId: {
+      parseHTML: (element) =>
+        telegramAttribute(element, "emoji-id", "data-telegram-custom-emoji"),
+    },
+    fallback: { parseHTML: (element) => element.textContent ?? "" },
+  }),
+  parseHTML: () => [
+    { tag: "tg-emoji[emoji-id]" },
+    { tag: "span[data-telegram-custom-emoji]" },
+  ],
   renderHTML: ({ node }) => [
     "span",
     {
@@ -119,8 +153,24 @@ const LocalizedTime = Node.create({
   group: "inline",
   inline: true,
   selectable: true,
-  addAttributes: () => ({ fallback: {}, format: {}, unix: {} }),
-  parseHTML: () => [{ tag: "span[data-telegram-localized-time]" }],
+  addAttributes: () => ({
+    fallback: { parseHTML: (element) => element.textContent ?? "" },
+    format: { parseHTML: (element) => element.getAttribute("format") },
+    unix: {
+      parseHTML: (element) => {
+        const value = telegramAttribute(
+          element,
+          "unix",
+          "data-telegram-localized-time",
+        )
+        return value === null ? null : Number(value)
+      },
+    },
+  }),
+  parseHTML: () => [
+    { tag: "tg-time[unix][format]" },
+    { tag: "span[data-telegram-localized-time]" },
+  ],
   renderHTML: ({ node }) => [
     "span",
     {
@@ -140,6 +190,7 @@ const TelegramBlockquoteAttributes = Extension.create({
         expandable: {
           default: false,
           parseHTML: (element) =>
+            element.hasAttribute("expandable") ||
             element.hasAttribute("data-telegram-expandable"),
           renderHTML: (attributes) =>
             attributes.expandable ? { "data-telegram-expandable": "true" } : {},

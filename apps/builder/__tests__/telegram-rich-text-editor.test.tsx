@@ -155,6 +155,38 @@ describe("Telegram rich text helpers", () => {
 })
 
 describe("TelegramRichTextEditor", () => {
+  test("hydrates serializer-approved HTML", async () => {
+    const onChange = vi.fn()
+    const source =
+      '<b>Recovered</b><tg-spoiler>hidden</tg-spoiler><a href="tg://user?id=42">Ada</a><tg-emoji emoji-id="5368324170671202286">👍</tg-emoji><tg-time unix="1700000000" format="r">soon</tg-time>'
+
+    await render(
+      <TelegramRichTextEditor initialContent={source} onChange={onChange} />,
+    )
+
+    expect(onChange.mock.calls.at(-1)?.[0]).toMatchObject({
+      html: source,
+      plainText: "RecoveredhiddenAda👍soon",
+    })
+    expect(container.textContent).toContain("Recovered")
+    expect(container.textContent).toContain("hidden")
+  })
+
+  test("hydrates expandable blockquotes from canonical HTML", async () => {
+    const onChange = vi.fn()
+
+    await render(
+      <TelegramRichTextEditor
+        initialContent="<blockquote expandable>secret</blockquote>"
+        onChange={onChange}
+      />,
+    )
+
+    expect(onChange.mock.calls.at(-1)?.[0].html).toBe(
+      "<blockquote expandable>secret</blockquote>",
+    )
+  })
+
   test("emits serializer-approved plain text and escaped HTML", async () => {
     const onChange = vi.fn()
 

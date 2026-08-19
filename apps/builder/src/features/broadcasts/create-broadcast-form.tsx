@@ -8,6 +8,7 @@ import {
   broadcastFlowTypes,
   broadcastSubactions,
   type ChannelType,
+  channelTypes,
   findBroadcastChannelCapability,
 } from "@chatbotx.io/database/partials"
 import {
@@ -44,6 +45,7 @@ import { toast } from "sonner"
 import { createBroadcastAction } from "@/features/broadcasts/actions/create-broadcast.action"
 import { BroadcastAudiencePreviewDialog } from "@/features/broadcasts/components/broadcast-audience-preview-dialog"
 import { BroadcastConfirmDialog } from "@/features/broadcasts/components/broadcast-confirm-dialog"
+import { TelegramBroadcastFormattingNotice } from "@/features/broadcasts/components/telegram-broadcast-formatting-notice"
 import { createBroadcastRequest } from "@/features/broadcasts/schemas/action"
 import { useWorkspaceId } from "@/hooks/routing"
 import { ContactFilter } from "../contact-filter"
@@ -719,6 +721,11 @@ function CreateBroadcastChooseFlow(props: CreateBroadcastChooseFlowProps) {
 
       <Card>
         <CardContent className="flex flex-col gap-6">
+          {props.channel === channelTypes.enum.telegram && (
+            <TelegramBroadcastFormattingNotice
+              scheduleType={watchedSchedulesType}
+            />
+          )}
           <BroadcastFlowTypeSelector subaction={props.subaction} />
 
           {props.subaction ===

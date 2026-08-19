@@ -407,6 +407,12 @@
       "title": "Telegram",
       "description": "Utilisez ce type de message pour envoyer une diffusion à vos contacts Telegram."
     },
+    "telegramFormatting": {
+      "title": "Telegram formatting is configured in the selected flow",
+      "sendNow": "Messages sent now preserve the selected flow's Telegram formatting, rich blocks, captions, and button appearance.",
+      "scheduled": "Scheduled delivery preserves the selected flow version's Telegram formatting when the broadcast runs.",
+      "compatibility": "Advanced effects, custom emoji, and styled buttons still depend on the recipient's Telegram client and bot or channel eligibility."
+    },
     "tiktokActiveContacts": {
       "title": "TikTok",
       "description": "Peut contenir des promotions et ne sera envoyé qu’aux utilisateurs ayant contacté votre bot au cours des dernières 24 h. Les diffusions TikTok ne prennent en charge que le texte et les images."
@@ -3525,6 +3531,18 @@
     },
     "body": {
       "placeholder": "Write the formatted Telegram message"
+    },
+    "buttonAppearance": {
+      "title": "Telegram button appearance",
+      "description": "Button styles and custom emoji require a compatible Telegram client and an eligible bot or channel.",
+      "style": "Button style",
+      "default": "Telegram default",
+      "customEmojiId": "Custom emoji ID",
+      "styles": {
+        "primary": "Primary",
+        "success": "Success",
+        "danger": "Danger"
+      }
     },
     "preview": {
       "title": "Link preview",

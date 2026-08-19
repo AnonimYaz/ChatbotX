@@ -4,6 +4,7 @@ import { useParams } from "next/navigation"
 import { useFormContext } from "react-hook-form"
 import { DirectUploadOrInsertLink } from "@/components/direct-upload"
 import { ButtonGroupEditor } from "../button/editor"
+import { TelegramFlowMessageOptionsField } from "../telegram-message-options-field"
 
 type SendVideoStepEditorProps = {
   parentName: string
@@ -25,6 +26,9 @@ const SendVideoStepEditor = ({ parentName }: SendVideoStepEditorProps) => {
       </div>
       <div className="bg-slate-200 px-3 py-2 dark:bg-neutral-900">
         <ButtonGroupEditor parentName={`${parentName}.buttons`} />
+      </div>
+      <div className="border-t bg-background px-3 py-2">
+        <TelegramFlowMessageOptionsField hasFiles parentName={parentName} />
       </div>
     </div>
   )

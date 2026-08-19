@@ -82,9 +82,11 @@ vi.mock("@chatbotx.io/ui/components/ui/switch", () => ({
 
 vi.mock("@/features/telegram/components/telegram-rich-text-editor", () => ({
   TelegramRichTextEditor: ({
+    initialContent,
     onChange,
     placeholder,
   }: {
+    initialContent?: unknown
     onChange?: (value: {
       document: unknown
       html: string
@@ -94,6 +96,9 @@ vi.mock("@/features/telegram/components/telegram-rich-text-editor", () => ({
   }) => (
     <textarea
       aria-label={placeholder}
+      data-initial={
+        typeof initialContent === "string" ? initialContent : undefined
+      }
       onChange={(event) =>
         onChange?.({
           document: {},
@@ -455,6 +460,17 @@ describe("TelegramMessageOptions", () => {
         .querySelector('[aria-label="mode.advanced"]')
         ?.getAttribute("aria-pressed"),
     ).toBe("true")
+  })
+
+  test("hydrates externally restored conventional HTML", () => {
+    const state = renderControlled(false)
+    state.restore({ html: "<b>Recovered</b>" })
+
+    expect(
+      container
+        .querySelector('[aria-label="body.placeholder"]')
+        ?.getAttribute("data-initial"),
+    ).toBe("<b>Recovered</b>")
   })
 })
 

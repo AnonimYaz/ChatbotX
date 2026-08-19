@@ -259,6 +259,7 @@ export const TelegramMessageOptions = ({
           {mode === "conventional" ? (
             <div className="space-y-4">
               <TelegramRichTextEditor
+                initialContent={value?.html}
                 key={`${draftKey}-body`}
                 onChange={(editorValue) => {
                   onTextChange(editorValue.plainText)
@@ -393,6 +394,7 @@ export const TelegramMessageOptions = ({
                 {t("caption.title")}
               </legend>
               <TelegramRichTextEditor
+                initialContent={value?.caption?.html}
                 key={`${draftKey}-caption`}
                 onChange={(editorValue) =>
                   updateCaptionHtml(editorValue.html || undefined)

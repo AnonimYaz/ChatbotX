@@ -55,6 +55,7 @@ import RecursiveDropdownMenu from "./components/recursive-dropdown-menu"
 import { sendMessageEditorMenusWithButton } from "./nodes/send-message/menu"
 import type { MenuItem } from "./nodes/types"
 import { allSteps, DynamicStepEditor } from "./steps"
+import { TelegramButtonAppearanceFields } from "./steps/button/telegram-appearance-fields"
 import { allButtonsConfig } from "./steps/button-config"
 import { SpreadsheetDialogProvider } from "./steps/spreadsheet/components/spreadsheet-dialog-context"
 import { useStepStore } from "./stores/step-store-provider"
@@ -485,6 +486,8 @@ export function ButtonEditorDialog() {
                 name="label"
                 required
               />
+
+              <TelegramButtonAppearanceFields />
 
               <div className="mt-2 font-medium">
                 {t("fields.button.whenPressed")}

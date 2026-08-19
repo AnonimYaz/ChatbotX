@@ -1923,6 +1923,12 @@
       "title": "Telegram",
       "description": "如果您想向您的Telegram 聯絡人傳送廣播，請使用此訊息類型。"
     },
+    "telegramFormatting": {
+      "title": "Telegram formatting is configured in the selected flow",
+      "sendNow": "Messages sent now preserve the selected flow's Telegram formatting, rich blocks, captions, and button appearance.",
+      "scheduled": "Scheduled delivery preserves the selected flow version's Telegram formatting when the broadcast runs.",
+      "compatibility": "Advanced effects, custom emoji, and styled buttons still depend on the recipient's Telegram client and bot or channel eligibility."
+    },
     "tiktokActiveContacts": {
       "title": "TikTok",
       "description": "可能包含促銷訊息，並且只會傳送給過去 24 小時內向您的機器人傳送訊息的使用者。TikTok 廣播僅支援文字和影像。"
@@ -3558,6 +3564,18 @@
     },
     "body": {
       "placeholder": "Write the formatted Telegram message"
+    },
+    "buttonAppearance": {
+      "title": "Telegram button appearance",
+      "description": "Button styles and custom emoji require a compatible Telegram client and an eligible bot or channel.",
+      "style": "Button style",
+      "default": "Telegram default",
+      "customEmojiId": "Custom emoji ID",
+      "styles": {
+        "primary": "Primary",
+        "success": "Success",
+        "danger": "Danger"
+      }
     },
     "preview": {
       "title": "Link preview",
