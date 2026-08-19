@@ -231,6 +231,30 @@ jobs:
             TURBO_TOKEN=${{ secrets.TURBO_TOKEN }}
             TURBO_TEAM=${{ secrets.TURBO_TEAM }}
 
+      - name: Export immutable feature image
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          github.ref_name != 'main' &&
+          (matrix.label == 'builder' || matrix.label == 'worker')
+        env:
+          FEATURE_IMAGE: >-
+            ${{ env.DOCKER_REGISTRY }}/${{ needs.prepare-metadata.outputs.image_namespace }}/${{ matrix.image }}:${{ github.sha }}
+        run: |
+          docker pull "$FEATURE_IMAGE"
+          docker save "$FEATURE_IMAGE" | zstd -T0 -3 -o "/tmp/${{ matrix.image }}-${{ github.sha }}.tar.zst"
+
+      - name: Upload immutable feature image
+        if: >-
+          github.event_name == 'workflow_dispatch' &&
+          github.ref_name != 'main' &&
+          (matrix.label == 'builder' || matrix.label == 'worker')
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.image }}-${{ github.sha }}
+          path: /tmp/${{ matrix.image }}-${{ github.sha }}.tar.zst
+          compression-level: 0
+          retention-days: 1
+
       - name: Build image for pull request
         if: github.event_name == 'pull_request'
         uses: docker/build-push-action@v6
