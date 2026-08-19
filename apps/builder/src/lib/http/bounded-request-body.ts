@@ -15,6 +15,18 @@ const parseContentLength = (request: Request): number | undefined => {
     : undefined
 }
 
+const bridgeAbortSignal = (source: AbortSignal): AbortSignal => {
+  const controller = new AbortController()
+  if (source.aborted) {
+    controller.abort(source.reason)
+  } else {
+    source.addEventListener("abort", () => controller.abort(source.reason), {
+      once: true,
+    })
+  }
+  return controller.signal
+}
+
 export const readBoundedRequestBody = async (
   request: Request,
 ): Promise<Request | Response> => {
@@ -61,5 +73,6 @@ export const readBoundedRequestBody = async (
     body,
     headers: request.headers,
     method: request.method,
+    signal: bridgeAbortSignal(request.signal),
   })
 }

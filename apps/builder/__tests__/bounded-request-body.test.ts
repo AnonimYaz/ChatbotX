@@ -19,6 +19,7 @@ describe("readBoundedRequestBody", () => {
         cookie: "session=preserved",
       }),
       method: "POST",
+      signal: new AbortController().signal,
       url: "https://example.test/rpc/conversations/list",
     } as unknown as Request
 
