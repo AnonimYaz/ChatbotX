@@ -1,7 +1,6 @@
 import { beforeEach, describe, expect, test, vi } from "vitest"
 
 const mocks = vi.hoisted(() => ({
-  decryptObject: vi.fn(),
   deletePack: vi.fn(),
   findIntegration: vi.fn(),
   findPack: vi.fn(),
@@ -20,11 +19,6 @@ vi.mock("@chatbotx.io/business", () => ({
   telegramIntegrationService: {
     findFirstByWorkspaceId: mocks.findIntegration,
   },
-}))
-
-vi.mock("@chatbotx.io/encryption", () => ({
-  encryptedDataSchema: { parse: (value: unknown) => value },
-  encryptUtils: { decryptObject: mocks.decryptObject },
 }))
 
 vi.mock("@chatbotx.io/integration-telegram", async (importOriginal) => {
@@ -75,9 +69,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.findIntegration.mockResolvedValue({
     id: "integration-1",
-    auth: { encrypted: true },
+    auth: SYNTHETIC_AUTH,
   })
-  mocks.decryptObject.mockResolvedValue(SYNTHETIC_AUTH)
   mocks.getStickerSet.mockResolvedValue(telegramSet)
 })
 

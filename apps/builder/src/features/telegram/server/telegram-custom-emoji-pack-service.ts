@@ -3,7 +3,6 @@ import {
   telegramIntegrationService,
 } from "@chatbotx.io/business"
 import { ChatbotXException } from "@chatbotx.io/business/errors"
-import { encryptedDataSchema, encryptUtils } from "@chatbotx.io/encryption"
 import {
   getStickerSet,
   normalizeTelegramCustomEmojiPack,
@@ -28,10 +27,7 @@ const getWorkspaceTelegramAuth = async (
       "Connect a Telegram bot before importing emoji packs",
     )
   }
-  return await encryptUtils.decryptObject(
-    encryptedDataSchema.parse(integration.auth),
-    secretTextAuthSchema,
-  )
+  return secretTextAuthSchema.parse(integration.auth)
 }
 
 const fetchAndStorePack = async (input: {
