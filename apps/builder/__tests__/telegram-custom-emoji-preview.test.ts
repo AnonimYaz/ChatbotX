@@ -49,6 +49,42 @@ describe("Telegram custom emoji preview proxy", () => {
     )
   })
 
+  test("detects a Telegram WebP preview served as generic binary data", async () => {
+    const webpHeader = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x04, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+    ])
+    const deps = createDeps(
+      new Response(webpHeader, {
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-length": String(webpHeader.byteLength),
+        },
+      }),
+    )
+
+    const response = await proxyTelegramCustomEmojiPreview(source, deps)
+
+    expect(response.status).toBe(200)
+    expect(response.headers.get("content-type")).toBe("image/webp")
+    expect(await response.arrayBuffer()).toEqual(webpHeader.buffer)
+  })
+
+  test("rejects generic binary data without a recognized preview signature", async () => {
+    const binary = new Uint8Array([1, 2, 3, 4])
+    const deps = createDeps(
+      new Response(binary, {
+        headers: {
+          "content-type": "application/octet-stream",
+          "content-length": String(binary.byteLength),
+        },
+      }),
+    )
+
+    await expect(
+      proxyTelegramCustomEmojiPreview(source, deps),
+    ).rejects.toThrowError("Unsupported Telegram preview content type")
+  })
+
   test("rejects an unexpected upstream content type", async () => {
     const deps = createDeps(
       new Response("<html>no</html>", {

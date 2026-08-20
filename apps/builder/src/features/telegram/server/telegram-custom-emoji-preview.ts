@@ -24,6 +24,27 @@ const ALLOWED_PREVIEW_CONTENT_TYPES = new Set([
   "image/webp",
   "video/webm",
 ])
+const GENERIC_BINARY_CONTENT_TYPE = "application/octet-stream"
+
+const detectGenericPreviewContentType = (
+  body: ArrayBuffer,
+): "image/webp" | undefined => {
+  const bytes = new Uint8Array(body)
+  if (
+    bytes.byteLength >= 12 &&
+    bytes[0] === 0x52 &&
+    bytes[1] === 0x49 &&
+    bytes[2] === 0x46 &&
+    bytes[3] === 0x46 &&
+    bytes[8] === 0x57 &&
+    bytes[9] === 0x45 &&
+    bytes[10] === 0x42 &&
+    bytes[11] === 0x50
+  ) {
+    return "image/webp"
+  }
+  return
+}
 
 const assertTelegramFileUrl = (value: string): string => {
   let url: URL
@@ -103,8 +124,16 @@ export const proxyTelegramCustomEmojiPreview = async (
     throw new Error("Telegram preview download failed")
   }
 
-  const contentType = upstream.headers.get("content-type")?.split(";", 1)[0]
-  if (!(contentType && ALLOWED_PREVIEW_CONTENT_TYPES.has(contentType))) {
+  const declaredContentType = upstream.headers
+    .get("content-type")
+    ?.split(";", 1)[0]
+  if (
+    !(
+      declaredContentType &&
+      (ALLOWED_PREVIEW_CONTENT_TYPES.has(declaredContentType) ||
+        declaredContentType === GENERIC_BINARY_CONTENT_TYPE)
+    )
+  ) {
     throw new Error("Unsupported Telegram preview content type")
   }
   const declaredLength = Number(upstream.headers.get("content-length") ?? "0")
@@ -117,6 +146,13 @@ export const proxyTelegramCustomEmojiPreview = async (
   }
 
   const body = await readBoundedBody(upstream)
+  const contentType =
+    declaredContentType === GENERIC_BINARY_CONTENT_TYPE
+      ? detectGenericPreviewContentType(body)
+      : declaredContentType
+  if (!contentType) {
+    throw new Error("Unsupported Telegram preview content type")
+  }
 
   return new Response(body, {
     headers: {
